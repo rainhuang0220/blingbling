@@ -264,10 +264,17 @@ const EyeInput = (() => {
       this.profile = profile
       this.clear()
     }
+    get fps() {
+      return this.intervals.length >= 3 ? Math.round(1000 / this.period) : null
+    }
     clear(t = 0, keepScan = false) {
-      if (!keepScan) this.scanStart = null
+      if (!keepScan) {
+        this.scanStart = null
+        this.intervals = []
+        this.period = 0
+      }
       this.after = t
-      this.last = 0
+      this.last = null
       this.down = null
       this.armed = -1
       this.candidate = -1
@@ -281,15 +288,59 @@ const EyeInput = (() => {
       this.canSelect = false
       this.resumeUntil = 0
     }
-    view() {
-      // Candidates stay internal: a brief glance must never paint a target.
-      return { idx: this.armed, ready: this.armed >= 0 }
+    view(open = true) {
+      // The visual cue can outlive permission to confirm by up to 200 ms.
+      // Keep the cue steady without telling the user a stale target is actionable.
+      const ready = this.armed >= 0
+      return { idx: this.armed, ready, confirmable: ready && open && this.canSelect && this.reopened }
     }
     update(p, t, count, mode, minBlink, settings = {}) {
-      const problem = p.error || (!p.error && this.profile.away(p) && '请回到校准时的位置，或重新校准')
-      if (problem || (t - this.last > 300 && this.last)) this.clear(t + 180)
+      const problem =
+        p.error || (!p.error && this.profile.away(p) && '坐姿有变化，请回到原位或在方向微调中点快速回中')
+      const step = this.last === null ? null : t - this.last
+      // Compare to the preceding cadence. Never interpret an inference stall
+      // or an out-of-order frame as sustained eye closure or fixation.
+      const maxGap = this.intervals.length < 3 ? 300 : clamp(1.8 * this.period, 110, 300)
+      // An occasional busy frame is not a new blink. Only allow a slightly
+      // wider interval between two clearly open samples. The instantaneous
+      // position and recent median must still authorise the same target below.
+      const retainedOpen =
+        !problem &&
+        step > maxGap &&
+        step <= 200 &&
+        mode !== 'scan' &&
+        this.canSelect &&
+        this.reopened &&
+        this.down === null &&
+        this.previousRef &&
+        p.le >= this.previousRef.le * 0.8 &&
+        p.re >= this.previousRef.re * 0.8 &&
+        !closed(p, this.previousRef)
+      if (problem || (step !== null && (step <= 0 || (step > maxGap && !retainedOpen)))) {
+        // Missing evidence inside a blink cannot safely extend its duration.
+        // Tell the user when they need to make a fresh selection.
+        const interrupted =
+          !problem &&
+          step > maxGap &&
+          (this.down !== null
+            ? this.locked >= 0
+            : this.canSelect && this.previousRef && closed(p, this.previousRef))
+        this.clear(Math.max(t, this.last ?? t) + 180)
+        if (interrupted) return { idx: -1, interrupted: true }
+      }
       if (problem || t < this.after) return { idx: -1, hint: problem || '' }
+      if (step !== null) {
+        this.intervals.push(step)
+        if (this.intervals.length > 9) this.intervals.shift()
+        this.period = median(this.intervals)
+      }
       this.last = t
+      const reading = settings.reading || t < (settings.quietUntil || 0)
+      if (reading) {
+        this.armed = this.locked = this.candidate = -1
+        this.canSelect = false
+        this.trace.length = 0
+      }
       // A side glance can narrow one eye. Compare it with open eyes observed
       // looking the same way. Freeze that baseline during eyelid closure.
       const ref = this.down !== null ? this.blinkRef : this.profile.reference(p)
@@ -299,6 +350,7 @@ const EyeInput = (() => {
         if (this.down === null) {
           this.blinkRef = blinkRef
           this.down = t
+          this.onsetStep = step
           this.frames = 0
           this.locked = this.canSelect ? this.armed : -1
         }
@@ -308,27 +360,49 @@ const EyeInput = (() => {
         }
         this.lastClosed = t
         this.frames++
-        return this.view()
+        return this.view(false)
       }
       if (p.le < ref.le * 0.71 || p.re < ref.re * 0.71) {
         if (this.down !== null && !this.partialAt) this.partialAt = t
         if (t - (this.partialAt || this.seen) > 140) this.clear(t + 120, true)
-        return this.view()
+        return this.view(false)
       }
       this.seen = t
       this.previousRef = ref
       if (this.down !== null) {
-        const elapsed = this.lastClosed - this.down,
-          chosen = this.locked
+        // n observations span n−1 intervals. Estimate the missing interval
+        // from both transition edges, bounded by the observed cadence.
+        // A lone sample or waiting for partial reopening cannot add duration.
+        const span = this.lastClosed - this.down
+        const edge = Math.min(
+          this.period,
+          this.onsetStep,
+          t - this.lastClosed,
+          span / Math.max(1, this.frames - 1),
+        )
+        // A 400 ms blink has 160 ms of margin at the default threshold.
+        // Keep the stricter measured span while that covers both sampling
+        // edges. At low rates, never promote a 160 ms reflex in slow mode.
+        const uncertainty = Math.max(0, 2 * this.period - 160)
+        const elapsed = span + Math.min(edge, uncertainty)
+        const possibleDuration = t - this.down + this.onsetStep
+        const chosen = this.locked
         if (this.frames >= 2 && elapsed >= 1100) {
           this.clear(t + 140)
           return { idx: -1, menu: true }
         }
-        if (this.frames >= 2 && elapsed >= minBlink && elapsed < 950) {
+        // If the last open sample before closure and the first open one
+        // afterwards could bracket a long closure, prefer not submitting.
+        if (
+          this.frames >= 2 &&
+          elapsed >= minBlink &&
+          span >= Math.min(160, minBlink) &&
+          possibleDuration < 950
+        ) {
           this.clear(t + 140, true)
           if (settings.reading) return { idx: -1, wake: true }
           if (chosen >= 0) return { idx: chosen, choose: true }
-          return { idx: -1 }
+          return reading ? { idx: -1 } : { idx: -1, miss: 'unlocked' }
         }
         // Keep the cue painted across a natural blink, but verify the new
         // fixation before it can be submitted. Never transfer a prior lock.
@@ -344,7 +418,7 @@ const EyeInput = (() => {
       }
       if (t < this.resumeUntil) return this.view()
       this.reopened = true
-      if (settings.reading || t < (settings.quietUntil || 0)) return { idx: -1 }
+      if (reading) return { idx: -1 }
       if (mode === 'scan') {
         if (this.scanStart === null) this.scanStart = t
         this.armed = Math.floor((t - this.scanStart) / 2000) % count
@@ -353,12 +427,16 @@ const EyeInput = (() => {
       }
       const [x, y] = this.profile.project(p)
       this.trace.push({ x, y, t })
-      this.trace = this.trace.filter((a) => a.t >= t - 190)
+      // A fixed 190 ms history cannot hold two samples at 5 Hz. Retain
+      // roughly three at slow rates without smoothing fast cameras more.
+      const windowMs = clamp(2.3 * this.period, 190, 460)
+      this.trace = this.trace.filter((a) => a.t >= t - windowMs)
       const a = median(this.trace.map((k) => k.x)),
         b = median(this.trace.map((k) => k.y))
       const grid = count > 2,
         vertical = mode === 'grid'
       const limitY = settings.minY ?? 0.54
+      const promptLimit = grid ? settings.promptY : settings.promptBottom
       const content = this.profile.full
       const confidence = this.profile.weakRight
       const index = (u, v, loose = false) => {
@@ -367,6 +445,9 @@ const EyeInput = (() => {
         // look up or down can still select a target slightly inside its badge.
         const h = Math.abs(u),
           vAbs = Math.abs(v)
+        // The live prompt rectangle is never a valid target, including the
+        // looser retention region and the shared third option below it.
+        if (vertical && Number.isFinite(promptLimit) && (grid ? vAbs : v) <= promptLimit) return -1
         const weak = u > 0 && confidence
         const minHorizontal = content ? (vertical ? 0.24 : 0.48) : weak ? 0.34 : grid ? 0.47 : 0.62
         const outside = clamp((h - 0.72) / 0.22, 0, 1)

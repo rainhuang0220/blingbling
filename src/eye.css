@@ -398,7 +398,10 @@
   font-size: 0.83em;
   font-weight: 450;
 }
-.armed .eyeOpt strong {
+.armed[data-confirmable='false'] .eyeOpt strong {
+  border-color: #a8cce4;
+}
+.armed[data-confirmable='true'] .eyeOpt strong {
   color: white;
   background: #007ac7;
   border-color: #007ac7;
@@ -656,5 +659,216 @@
   #eye .eyeThree .eyeTarget:last-child .eyeOpt {
     flex-direction: column;
     text-align: center;
+  }
+}
+/* The blue badge and the confirmation prompt follow the same frame. */
+#eyeTop [data-eye='adjust'] {
+  color: var(--blue);
+}
+#eyeBody.eyeSettings {
+  padding: clamp(12px, 3.2vh, 32px) 16px;
+  overscroll-behavior: contain;
+}
+.eyeSettingBox {
+  margin: auto;
+  max-width: 692px;
+  padding: clamp(18px, 4vh, 34px);
+  background: #fff;
+  border: 1px solid #dae5ee;
+  border-radius: 22px;
+  box-shadow: 0 8px 32px #20394806;
+  line-height: 1.55;
+}
+.eyeSettingBox h2 {
+  font-size: clamp(20px, 2.2vw, 26px);
+  color: var(--ink);
+  font-weight: 690;
+}
+.eyeSettingBox p {
+  color: #526479;
+  font-size: 14px;
+  margin-top: 8px;
+}
+.eyeSettingBox .tuneFeedback {
+  background: #eff7f5;
+  border-radius: 10px;
+  color: var(--blue);
+  padding: 12px 16px;
+}
+.eyeTuneRows {
+  margin: 18px 0;
+}
+.eyeTuneRow,
+.eyeStepper,
+.eyeSettingActions,
+.reportHeading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+}
+.eyeTuneRow {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.eyeTuneRow b {
+  font-size: 16px;
+  white-space: nowrap;
+}
+.eyeTuneRow .border {
+  font-size: 14px;
+  padding: 7px 15px;
+  min-height: 36px;
+  color: var(--blue);
+}
+.eyeStepper {
+  background: var(--paper);
+  padding: 3px;
+  border-radius: 13px;
+  gap: 4px;
+  border: 1px solid var(--line);
+}
+.eyeStepper button {
+  border-radius: 9px;
+  width: 37px;
+  height: 36px;
+  background: white;
+  box-shadow: 0 1px 3px #18274818;
+}
+.eyeStepper button:hover {
+  background: var(--pale);
+}
+.eyeStepper output {
+  text-align: center;
+  font-size: 15px;
+  min-width: 64px;
+  font-weight: 600;
+}
+.eyeSettingActions {
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 22px;
+  justify-content: flex-start;
+}
+.eyeSettingBox button:disabled {
+  opacity: 0.45;
+}
+.eyeSettingActions .border {
+  margin-left: auto;
+}
+.eyeSettingActions .border + .border {
+  margin-left: 0;
+}
+.eyeSettingActions .primary:last-child:not(.border + .primary) {
+  margin-left: auto;
+}
+.reportHeading b {
+  font-size: 14px;
+  color: var(--blue);
+}
+.reportScroll {
+  margin: 20px 0;
+  overflow-x: auto;
+}
+.reportScroll table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 14px;
+  text-align: center;
+  white-space: nowrap;
+}
+.reportScroll td,
+.reportScroll th {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+.reportScroll th:first-child {
+  text-align: left;
+  color: var(--ink);
+}
+.reportScroll thead {
+  background: #f2f6fa;
+  color: #465871;
+}
+.reportScroll td:nth-child(2) {
+  color: var(--blue);
+  font-weight: 600;
+}
+#trialTime {
+  display: inline-block;
+  min-width: 4em;
+  color: var(--blue);
+}
+#eye[data-phase='practice'] .eyeQ {
+  max-height: 34vh;
+}
+#eye[data-phase='practice'] #trialMessage {
+  font-size: 14px;
+}
+@media (max-width: 650px) {
+  #eyeBody.eyeSettings {
+    padding: 10px;
+  }
+  .eyeSettingBox {
+    padding: 15px;
+    border-radius: 16px;
+  }
+  .eyeSettingBox p,
+  .eyeSettingBox button,
+  .reportScroll table {
+    font-size: 13px;
+  }
+  .eyeSettingActions {
+    gap: 12px;
+  }
+  .eyeSettingActions .border,
+  .eyeSettingActions .primary {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+  .eyeStepper button {
+    width: 30px;
+    height: 32px;
+  }
+  .eyeStepper output {
+    font-size: 13px;
+    min-width: 39px;
+  }
+  .eyeTuneRow {
+    gap: 4px;
+  }
+  .eyeTuneRow .border {
+    padding: 6px;
+  }
+  .eyeTuneRow b {
+    font-size: 14px;
+  }
+  .reportScroll td,
+  .reportScroll th {
+    padding: 9px 4px;
+  }
+  #eye[data-phase='practice'] .eyeQ p {
+    font-size: 13px;
+  }
+  #eye[data-phase='practice'] #eyeSignal {
+    font-size: 11px;
+  }
+}
+@media (max-height: 540px) {
+  #eye[data-phase='practice'] #eyeSignal {
+    display: none;
+  }
+  #eye[data-phase='practice'] .eyeQ {
+    max-height: 35vh;
+  }
+  #eye[data-phase='practice'] .eyeQ h2 {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 460px) {
+  #eye:is([data-phase='report'], [data-phase='adjust']) #eyeTop b {
+    font-size: 13px;
   }
 }

@@ -22,12 +22,15 @@ const points = [
   [-0.5, 0.8],
   [0.5, 0.8],
   [0, 0],
+  [0, 0],
 ]
 const fixture = ['face.js', 'fake-camera.js']
   .map((file) => fs.readFileSync(path.join(__dirname, file), 'utf8'))
   .join('\n;\n')
 
 async function run() {
+  const rate = Number(process.env.BLING_CAMERA_FPS || 30)
+  assert.ok([5, 10, 30].includes(rate), 'Expected a synthetic camera at 5, 10 or 30 fps')
   const file = process.argv[2]
   assert.ok(file && fs.statSync(file).isFile(), 'Pass the generated offline HTML file as an argument')
   const browser = await chromium.launch({
@@ -56,18 +59,23 @@ async function run() {
   }
   async function target(i, x, y) {
     await gaze(x, y)
-    await page.waitForSelector('.eyeTarget.armed[data-option="' + i + '"]')
+    await page.waitForSelector('.eyeTarget.armed[data-confirmable="true"][data-option="' + i + '"]')
   }
-  async function blink(ms = 460) {
-    await gaze(0, 0, 1)
-    await wait(ms)
-    await gaze(0, 0)
-    await wait(230)
+  async function blink(ms = 500) {
+    // Schedule both edges in the video producer's browser, independent of
+    // the duration of a round trip to the test driver.
+    await page.evaluate(async (duration) => {
+      setTestGaze(0, 0, 1)
+      await new Promise((done) => setTimeout(done, duration))
+      setTestGaze(0, 0, 0)
+    }, ms)
+    await wait(300)
   }
   const feedback = (fragment) =>
     page.waitForFunction((text) => document.querySelector('.eyeQ')?.textContent.includes(text), fragment)
   try {
-    await page.addInitScript({ content: fixture })
+    await page.addInitScript({ content: 'window.syntheticRate=' + rate + ';\n' + fixture })
+    console.log('Synthetic video input at', rate, 'fps')
     await page.goto(pathToFileURL(path.resolve(file)).href)
     assert.equal(
       await page.evaluate(() => window.offlineVision),
@@ -79,12 +87,12 @@ async function run() {
     await page.click('#eyeStart')
     assert.equal(await page.evaluate(() => captureCount), 0)
     await page.click('[data-eye=start]')
-    await calibrate(points.keys())
+    await calibrate([0, 5, 1, 7, 9, 3, 12, 6, 2, 8, 10, 4, 11])
     await phase('question')
     assert.equal(await page.locator('#eye').getAttribute('data-mode'), 'grid')
     assert.equal(await page.evaluate(() => captureCount), 1)
     const before = await stateText()
-    console.log('PASS 12-point calibration with synthetic camera')
+    console.log('PASS single-pass calibration with midpoint centre reference with synthetic camera')
 
     await page.click('[data-eye=test]')
     await phase('practice')
@@ -94,8 +102,9 @@ async function run() {
     await target(1, 0.5, -0.8)
     await blink()
     await feedback('眨眼命中 2 / 2')
-    await page.click('[data-eye=rightTune]')
-    await calibrate([0, 2, 4, 6, 8, 10, 11], 0.78)
+    await page.click('[data-eye=adjust]')
+    await page.click('[data-tune=right]')
+    await calibrate([0, 6, 2, 8, 10, 4, 11], 0.78)
     await phase('practice')
     await feedback('右侧已更新')
     await target(3, 0.39, 0.8)
@@ -132,6 +141,8 @@ async function run() {
       .evaluate(() => ({
         phase: document.querySelector('#eye')?.dataset.phase,
         mode: document.querySelector('#eye')?.dataset.mode,
+        prompt: document.getElementById('trialPrompt')?.textContent,
+        message: document.getElementById('trialMessage')?.textContent,
         step: document.querySelector('#eyeStep')?.textContent,
         hint: document.querySelector('#eyeHint')?.textContent,
         target: document.querySelector('.eyeTarget.armed')?.dataset.option,

@@ -9,13 +9,26 @@
   navigator.mediaDevices.getUserMedia = async (constraints) => {
     if (!constraints.video || constraints.audio !== false) throw Error('Expected only a video request')
     const canvas = document.createElement('canvas')
-    const draw = () => drawSyntheticFace(canvas, ...pose)
+    // Keep supplying real video frames, without rebuilding dozens of
+    // gradients and paths on every tick of a stationary fixation.
+    const rendered = document.createElement('canvas')
+    const ctx = canvas.getContext('2d')
+    canvas.width = 640
+    canvas.height = 480
+    let lastPose
+    const draw = () => {
+      if (pose !== lastPose) {
+        drawSyntheticFace(rendered, ...pose)
+        lastPose = pose
+      }
+      ctx.drawImage(rendered, 0, 0)
+    }
     draw()
     const stream = canvas.captureStream(30)
     const timer = setInterval(() => {
       if (stream.active) draw()
       else clearInterval(timer)
-    }, 33)
+    }, Math.round(1000 / (window.syntheticRate || 30)))
     window.captureCount++
     window.testStream = stream
     return stream

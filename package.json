@@ -4,7 +4,9 @@
   "license": "MIT",
   "scripts": {
     "test": "node --test tests/*.test.cjs tests/asymmetric.cjs tests/reading.cjs tests/tracker.cjs",
-    "test:browser": "node tests/office.cjs && node tests/app.cjs"
+    "test:browser": "node tests/office.cjs && node tests/app.cjs && node tests/controls.cjs && node tests/detail.cjs",
+    "benchmark:eye": "node tests/benchmark.cjs",
+    "test:vision": "node tests/detail.cjs ../blingbling-offline.html && node tests/vision/practice.cjs ../blingbling-offline.html"
   },
   "devDependencies": {
     "playwright": "1.62.1"

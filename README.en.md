@@ -30,7 +30,9 @@ Open `index.html` in a recent browser. The interface is in Chinese. Choose a sam
 - Click a choice to grade it. For matching, click the right-hand entries in sequence. Click a colored pin to undo a pair.
 - Use left and right to navigate, up and down to focus, Space to select and Enter to check. Correct answers advance automatically. Escape cancels a pending jump.
 - **错题本** keeps review answers and filters separate. **背诵** shows answers and explanations.
-- **眼控** is experimental and available for single-choice and true/false questions only. Start about 50 cm from the screen with even lighting. Follow 12 dots, then look at the answer text. When the letter turns blue, close both eyes for about 0.4 seconds to select. A long closure of about 1.3 seconds opens the menu. Try **试选** to check all four positions without grading. Use **右侧校准** if the right side is hard to reach. **静读** waits for a deliberate blink before highlighting choices.
+- **眼控** is experimental and available for single-choice and true/false questions only. Start about 50 cm from the screen with even lighting. Follow 13 dots, then look at the answer text. The app may repeat up to three uncertain positions. When the letter turns blue, close both eyes for about 0.4 seconds to select, or half a second at low frame rates. A long closure of about 1.3 seconds opens the menu. **静读** waits for a deliberate blink before highlighting choices.
+
+Use **试选** to run eight ungraded trials. Follow the cue to look at the text first, then at the letters. Each timeout counts, even if a target never locked. The optional JSON report contains only aggregate results. In **方向微调**, tune one direction at a time or use **快速回中** to update the center after moving. Small changes in viewing distance are compensated using relative face size. Calibration lasts for one session. See the [validation guide](docs/eye-validation.md) for test coverage and limitations.
 
 ![Synthetic camera test with the top-right option armed](docs/eye.png)
 

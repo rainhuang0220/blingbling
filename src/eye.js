@@ -24,10 +24,15 @@
     [30, 74],
     [70, 74],
     [50, 50],
+    [50, 50],
   ]
-  const rightSteps = [0, 2, 4, 6, 8, 10, 11]
-  let detail,
-    initialGroups,
+  const directions = { left: '左侧', right: '右侧', top: '上方', bottom: '下方' }
+  const neutral = { left: 0, right: 0, top: 0, bottom: 0 }
+  icons.minus = 'M4 12h16'
+  let trims = { ...neutral },
+    historyStack = [],
+    trialTimer,
+    viewId = 0,
     initialProfile,
     eyeQuality = '',
     qualityTime = 0
@@ -35,13 +40,14 @@
     qualityLabel = ''
   let readingStyle = 'auto',
     guide = {},
-    calAttempts = 0,
     issueSince = 0
   let session = 0,
     stream,
     model,
+    engineStart,
     raf,
     watchdog,
+    staleCue,
     advance,
     phase,
     profile,
@@ -58,6 +64,7 @@
     questionId
   let readScroll = [],
     lastFrame = 0,
+    lastDetection = null,
     frameCallback = false,
     preference = 'auto'
   $('eyeStart').innerHTML = ic('eye', 18) + '眼控'
@@ -74,6 +81,9 @@
     eye.showModal()
   }
   function resetFrame() {
+    viewId++
+    clearTimeout(staleCue)
+    clearTimeout(trialTimer)
     clearTimeout(advance)
     advance = null
     options = []
@@ -87,6 +97,8 @@
   }
   function stop() {
     session++
+    engineStart?.abort()
+    engineStart = null
     if (frameCallback) cam.cancelVideoFrameCallback(raf)
     else cancelAnimationFrame(raf)
     clearTimeout(watchdog)
@@ -99,19 +111,28 @@
       model?.close()
     } catch {}
     model = null
-    detail?.close()
-    detail = null
-    initialProfile = initialGroups = null
+    historyStack = []
+    trims = { ...neutral }
+    initialProfile = null
+    clearTimeout(staleCue)
+    clearTimeout(trialTimer)
+    delete eye.dataset.backend
     eyeQuality = ''
     qualityTime = 0
     cal = profile = tracker = null
     lastFrame = 0
+    lastDetection = null
     options = []
     readScroll = []
     delete eye.dataset.mode
     delete eye.dataset.reading
     delete eye.dataset.quality
     practiceScore = null
+    items = []
+    focus = []
+    guide = {}
+    caption = ''
+    trialTitle = ''
     qualityLabel = ''
     if (eyeScope) {
       eyeScope = false
@@ -137,7 +158,7 @@
       '<div class="eyeWelcome"><div class="eyeDiagram" aria-hidden="true"><i>A</i><i>B</i><i>C</i><i>D</i>' +
       ic('eye', 38) +
       '</div>' +
-      '<h2>看向选项，眨眼确认</h2><p>单选和判断可直接看选项文字。坐在距屏幕约半米的位置，保持正脸，跟着 12 个蓝点移动视线。</p>' +
+      '<h2>看向选项，眨眼确认</h2><p>单选和判断可直接看选项文字。坐在距屏幕约半米的位置，保持正脸，跟随蓝点完成一轮校准。可单独微调左、右、上、下。</p>' +
       '<div class="eyeSteps"><p><b>注视</b>读完题后，看住选项文字约半秒。</p><p><b>慢眨</b>字母变蓝后，双眼轻闭约 0.4 秒再睁开。</p><p><b>长闭</b>闭眼约 1.3 秒再睁开，打开或收起菜单。</p></div>' +
       '<label>定位方式<select id="eyePreference"><option value="auto">自动 · 优先四角</option><option value="sides">仅用左右视线</option><option value="scan">轮流高亮 · 只眨眼</option></select></label>' +
       '<label>读题保护<select id="eyeReading"><option value="auto">自动 · 注视后选</option><option value="quiet">静读 · 慢眨后选</option></select></label>' +
@@ -155,6 +176,7 @@
   function issue(error, loading = false) {
     if (error?.name) console.warn('Eye mode', error.name, error.message)
     const messages = {
+      DetectionTimeout: '识别画面持续超时，已关闭摄像头。请检查摄像头或降低设备负载后重试。',
       NotAllowedError: '没有摄像头权限。请允许此页面访问摄像头，并检查系统的相机权限。',
       NotFoundError: '没有找到摄像头，请检查连接。',
       NotReadableError: '摄像头暂时无法使用，请检查是否被其他应用占用。',
@@ -213,25 +235,30 @@
       panel.querySelector('p').textContent = window.offlineVision
         ? '正在加载内置引擎…'
         : '正在加载识别引擎，首次可能需要下载约 15 MB…'
-      const detector = await window.openEyeModel()
+      engineStart = new AbortController()
+      const detector = await EyeDetail.openPipeline(engineStart.signal)
       if (token !== session) {
         detector.close()
         return
       }
       model = detector
-      detail = EyeDetail.create()
+      eye.dataset.backend = detector.backend
       clearTimeout(watchdog)
       loading = false
-      watchdog = setTimeout(() => {
-        if (session === token) issue({})
-      }, 4200)
+      renewWatchdog(token)
       calibrate()
       loop(token)
     } catch (error) {
       if (token === session) issue(error, loading)
     }
   }
-  function loop(token) {
+  function renewWatchdog(token) {
+    clearTimeout(watchdog)
+    watchdog = setTimeout(() => {
+      if (token === session) issue({ name: 'DetectionTimeout' })
+    }, 4200)
+  }
+  async function loop(token) {
     if (token !== session) return
     const time = performance.now()
     if (
@@ -241,16 +268,25 @@
     ) {
       loop.prev = time
       lastFrame = cam.currentTime
-      clearTimeout(watchdog)
-      watchdog = setTimeout(() => {
-        if (session === token) issue({})
-      }, 4200)
       let point
       try {
-        const result = model.detectForVideo(cam, time)
+        const view = viewId
+        const frame = await model.detect(cam, time)
+        if (token !== session) return
+        if (!frame || view !== viewId || performance.now() - time > 300) {
+          schedule(token)
+          return
+        }
+        // Only fresh detections count as progress, even when the video
+        // itself keeps advancing on an overloaded device.
+        // An uninterrupted stream slower than the admissible sample gap
+        // cannot support blink timing. Do not loop indefinitely in setup.
+        if (lastDetection !== null && time - lastDetection <= 300) renewWatchdog(token)
+        lastDetection = time
+        const { result, fine = {} } = frame
+        if (eye.dataset.backend !== model.backend) eye.dataset.backend = model.backend
         point = EyeInput.read(result, cam.videoWidth, cam.videoHeight)
         if (!point.error) {
-          const fine = detail.measure(cam, result.faceLandmarks[0])
           if (fine.eyePixels > 0) Object.assign(point, fine)
           if (time - qualityTime > 450) {
             qualityTime = time
@@ -260,11 +296,14 @@
               width +
               ' px · ' +
               (width < 28 ? '细节少，稍靠近' : fine.quality > 0.16 ? '双眼细节增强' : '使用眼部关键点')
+            if (tracker?.fps)
+              eyeQuality +=
+                ' · ' + Math.round(tracker.fps) + ' fps' + (tracker.fps < 8 ? ' · 慢眨约半秒' : '')
             if ($('eyeSignal')) $('eyeSignal').textContent = eyeQuality
           }
         }
       } catch (error) {
-        issue(error)
+        if (token === session) issue(error)
         return
       }
       if (phase === 'calibrate') sample(point, time)
@@ -274,11 +313,20 @@
           advance = null
           $('eyeAuto')?.remove()
         }
-        const event = tracker.update(point, time, options.length, mode, blinkMs, guide)
+        const event = tracker.update(point, time, options.length || 4, mode, blinkMs, guide)
         if (advance && tracker.down !== null && time - tracker.down > 340) {
           clearTimeout(advance)
           advance = null
           $('eyeAuto')?.remove()
+        }
+        if (phase === 'practice' && observeTrial(event, performance.now())) {
+          schedule(token)
+          return
+        }
+        if (phase === 'report' || phase === 'adjust') {
+          if (event.menu) resume()
+          schedule(token)
+          return
         }
         if (event.wake) {
           guide.reading = false
@@ -287,10 +335,13 @@
           highlight({ idx: -1 })
         } else if (event.menu) menuToggle()
         else if (event.choose) select(event.idx, true)
-        else highlight(event)
+        else highlight(event, time)
         autoRead(time)
       }
     }
+    schedule(token)
+  }
+  function schedule(token) {
     if (token === session) {
       frameCallback = typeof cam.requestVideoFrameCallback === 'function'
       raf = frameCallback
@@ -298,67 +349,78 @@
         : requestAnimationFrame(() => loop(token))
     }
   }
-  function calibrate(again = false, rightOnly = false) {
-    if (!again) calAttempts = 0
+  function calibrate(direction = 'full') {
+    const partial = direction !== 'full' && initialProfile
+    if (!partial) direction = 'full'
     phase = 'calibrate'
     tracker = null
     resetFrame()
     delete eye.dataset.mode
-    const right = rightOnly && !!initialGroups
     bar.innerHTML =
       '<b>' +
       ic('eye', 20) +
-      (right ? ' 右侧校准' : ' 视线校准') +
-      '</b><span id="eyeStep"></span>' +
-      closeButton
+      (direction === 'center'
+        ? ' 快速回中'
+        : partial
+          ? ' ' + directions[direction] + '校准'
+          : ' 视线校准') +
+      '</b><span id="eyeStep"></span><div>' +
+      (initialProfile ? action('cancelCal', '取消') : '') +
+      closeButton +
+      '</div>'
     panel.innerHTML = '<div id="eyeDot"><i></i></div>'
     foot.innerHTML =
-      '<b id="eyeHint">保持头部不动，注视蓝点</b><span id="eyeSignal">' +
+      '<b id="eyeHint">正对屏幕，跟随蓝点</b><span id="eyeSignal">' +
       esc(eyeQuality || '正在检查眼部细节') +
       '</span>'
     cal = {
       groups: [],
+      direction,
       start: 0,
       frames: [],
       last: 0,
-      right,
-      retries: 0,
-      retry: '',
-      unstable: 0,
-      steps: right ? rightSteps : points.map((_, i) => i),
+      cursor: 0,
+      steps: [...EyeCalibration.steps[direction]],
+      unstable: new Set(),
+      repair: false,
     }
     dot()
   }
   function dot() {
-    const step = cal.groups.length,
-      i = cal.steps[step],
+    viewId++
+    const i = cal.steps[cal.cursor],
       [x, y] = points[i]
-    $('eyeStep').textContent = '第 ' + (step + 1) + ' / ' + cal.steps.length + ' 点'
+    $('eyeStep').textContent =
+      (cal.repair ? '补测 ' : '第 ') + (cal.cursor + 1) + ' / ' + cal.steps.length + ' 点'
     Object.assign($('eyeDot').style, { left: x + '%', top: y + '%' })
     $('eyeDot').style.setProperty('--turn', '0deg')
     $('eyeDot').dataset.point = i
-    cam.hidden = step !== 0
+    cam.hidden = cal.cursor !== 0
   }
   function sample(point, t) {
-    const c = cal
+    const c = cal,
+      id = c.steps[c.cursor]
     const err =
       point.error ||
       (point.le < 0.075 || point.re < 0.075 || Math.min(point.lb, point.rb) > 0.63
         ? '请睁开双眼注视蓝点'
         : '')
-    if (t - c.last > 300 || point.error || (err && c.start && t - c.lastValid > 180)) {
+    if (t - c.last > 350 || point.error || (err && c.start && t - c.lastValid > 180)) {
       c.start = 0
       c.frames = []
     }
     c.last = t
     const msg =
       err ||
-      c.retry ||
-      (calAttempts
-        ? '中心偏差较大，保持头部不动再试一次'
-        : c.right
-          ? '只校准右侧 · 请跟随蓝点'
-          : '保持头部不动，注视蓝点')
+      (c.direction === 'center'
+        ? '保持新坐姿，注视正中央'
+        : c.repair
+          ? '只补测不稳定的位置，继续看蓝点'
+          : c.direction !== 'full'
+            ? '微调' + directions[c.direction] + ' · 跟随蓝点'
+            : id === 12
+              ? '回到中心，保持坐姿'
+              : '保持头部不动，注视蓝点')
     if ($('eyeHint').textContent !== msg) $('eyeHint').textContent = msg
     if (err) {
       if (!c.start) $('eyeDot').style.setProperty('--turn', '0deg')
@@ -367,64 +429,97 @@
     c.lastValid = t
     if (!c.start) c.start = t
     const elapsed = t - c.start
-    if (elapsed > 520) c.frames.push(point)
-    const need = c.groups.length ? 1140 : 1500
-    $('eyeDot').style.setProperty('--turn', Math.min(360, (elapsed * 360) / need) + 'deg')
-    if (elapsed < need || c.frames.length < 8) return
+    const settle = c.cursor === 0 ? 690 : 420
+    // Keep the stable tail, not the first samples after a large eye movement.
+    if (elapsed >= settle) c.frames.push({ ...point, timestamp: t })
+    while (c.frames.length > 8 && t - c.frames[0].timestamp > 560) c.frames.shift()
+    const duration = settle + 510
+    const progress = Math.min(1, elapsed / duration, 0.5 + c.frames.length / 16)
+    $('eyeDot').style.setProperty('--turn', progress * 360 + 'deg')
+    if (elapsed < duration || c.frames.length < 8) return
     const quality = EyeInput.fixation(c.frames)
-    // One automatic retry per point, at most four per pass. Never trap
-    // someone with an unsteady gaze in an unbounded retry cycle.
-    if (!quality.stable && !c.retry && c.retries < 4 && preference !== 'scan') {
-      c.retry = quality.reason + '，继续注视当前蓝点'
-      c.retries++
-      c.start = 0
-      c.frames = []
-      dot()
+    if (!quality.stable && elapsed < duration + 1050) {
+      $('eyeHint').textContent = quality.reason + '，继续看当前蓝点'
       return
     }
-    if (!quality.stable) c.unstable++
-    c.retry = ''
-    c.groups.push(c.frames)
+    if (!quality.stable) c.unstable.add(id)
+    else c.unstable.delete(id)
+    c.groups[id] = c.frames
     c.frames = []
     c.start = 0
-    if (c.groups.length < c.steps.length) {
+    if (++c.cursor < c.steps.length) {
       dot()
       return
     }
-    cal = null
-    if (c.right) {
-      const merged = initialGroups.slice()
-      c.steps.forEach((k, i) => (merged[k] = c.groups[i]))
-      const tuned = c.unstable ? null : EyeInput.tuneRight(initialProfile, EyeInput.calibrate(merged))
-      if (tuned) {
-        profile = tuned
-        if (preference === 'auto') mode = profile.mode
+    if (c.direction === 'center') {
+      const centered = EyeCalibration.recenter(initialProfile, c.groups[12])
+      cal = null
+      if (centered) {
+        saveAdjustment()
+        initialProfile = centered
+        applyProfile()
+        resume()
+      } else {
+        applyProfile()
+        tuneView('新位置与校准时相差较大，已保留原设置。请回到原位或完整校准。')
       }
-      reportQuality()
-      tracker = new EyeInput.Tracker(profile)
-      practice(tuned ? '右侧已更新，左侧保留原校准' : '这次右侧信号不稳定，已沿用原校准')
       return
     }
-    profile = EyeInput.calibrate(c.groups)
-    if (profile.drift && preference !== 'scan' && calAttempts++ === 0) {
-      calibrate(true)
+    if (c.direction !== 'full') {
+      const tuned = c.unstable.size ? null : EyeCalibration.refine(initialProfile, c.direction, c.groups)
+      if (tuned) {
+        saveAdjustment()
+        initialProfile = tuned
+        trims = { ...trims, [c.direction]: 0 }
+      }
+      cal = null
+      applyProfile()
+      practice(tuned ? directions[c.direction] + '已更新，其他微调保留' : '本次信号不稳定，沿用原校准')
       return
     }
-    if (c.unstable) profile.noisy = true
-    if (c.unstable >= 3) profile.mode = 'scan'
-    initialGroups = c.groups
-    initialProfile = profile
-    tracker = new EyeInput.Tracker(profile)
-    mode = profile.mode
-    if (profile.drift && mode === 'grid') mode = 'sides'
-    if (preference === 'scan' || (preference === 'sides' && mode === 'grid')) mode = preference
-    reportQuality()
+    const candidate = EyeCalibration.fit(c.groups)
+    // Never ask for another complete pass automatically. Only revisit a
+    // bounded number of questionable *targets*, based on their geometry.
+    if (!c.repair && preference !== 'scan') {
+      const ids = [...new Set([...c.unstable, ...candidate.issues])].filter((i) => i >= 1 && i <= 10)
+      if (ids.length && ids.length <= 3) {
+        c.repair = true
+        c.steps.push(...ids)
+        dot()
+        return
+      }
+    }
+    cal = null
+    if (c.unstable.size || candidate.issues.length) candidate.noisy = true
+    if (c.unstable.size >= 3 || candidate.issues.length >= 4 || [0, 11, 12].some((i) => c.unstable.has(i)))
+      candidate.mode = 'scan'
+    if (
+      initialProfile &&
+      (candidate.drift || (candidate.mode === 'scan' && initialProfile.mode !== 'scan'))
+    ) {
+      applyProfile()
+      practice('本次信号不稳定，已保留上次校准')
+      return
+    }
+    if (initialProfile) saveAdjustment()
+    initialProfile = candidate
+    trims = { ...neutral }
+    applyProfile()
     if (!eyeScope) {
       eyeScope = true
       calculate()
     }
     loadQuestion()
   }
+  function applyProfile() {
+    profile = EyeCalibration.trim(initialProfile, trims)
+    tracker = new EyeInput.Tracker(profile)
+    mode = profile.mode
+    if (profile.drift && mode === 'grid') mode = 'sides'
+    if (preference === 'scan' || (preference === 'sides' && mode === 'grid')) mode = preference
+    reportQuality()
+  }
+
   function reportQuality() {
     const caution = profile.mode !== 'grid' || profile.noisy || profile.drift
     eye.dataset.quality = caution ? 'caution' : 'stable'
@@ -439,51 +534,296 @@
               ? '视线有波动'
               : '校准稳定'
   }
-  function practice(message = '试选不计分，请按提示看选项并慢眨。') {
-    practiceScore = { index: 0, hits: 0, total: 0 }
+  function saveAdjustment() {
+    historyStack.push({ base: initialProfile, trims: { ...trims } })
+    if (historyStack.length > 12) historyStack.shift()
+  }
+  function tuneView(feedback = '') {
+    inMenu = true
+    phase = 'adjust'
+    resetFrame()
+    guide = { reading: true, visible: -1 }
+    focus = []
+    items = []
+    bar.innerHTML =
+      '<b>' +
+      ic('settings', 19) +
+      '方向微调</b><div>' +
+      action('return', '返回答题') +
+      closeButton +
+      '</div>'
+    panel.className = 'eyeSettings'
+    const rows = Object.entries(directions)
+      .map(([key, label]) => {
+        const n = trims[key]
+        const step = (delta, name) =>
+          '<button data-trim="' +
+          key +
+          '" data-delta="' +
+          delta +
+          '" aria-label="' +
+          label +
+          name +
+          '"' +
+          (n === Math.sign(delta) * 20 ? ' disabled' : '') +
+          '>' +
+          ic(delta === 5 ? 'plus' : 'minus', 15) +
+          '</button>'
+        return (
+          '<div class="eyeTuneRow"><b>' +
+          { left: '←', right: '→', top: '↑', bottom: '↓' }[key] +
+          ' ' +
+          label +
+          '</b>' +
+          '<div class="eyeStepper">' +
+          step(-5, '减弱') +
+          '<output data-offset="' +
+          key +
+          '">' +
+          (n > 0 ? '+' : '') +
+          n +
+          '%</output>' +
+          step(5, '增强') +
+          '</div>' +
+          '<button class="border" data-tune="' +
+          key +
+          '">单独校准</button></div>'
+        )
+      })
+      .join('')
+    panel.innerHTML =
+      '<div class="eyeSettingBox"><h2>哪个方向看不准？</h2><p>看文字没反应，点 + 增强对应方向。读题时容易误选，点 − 降低。每次调整 5%，退出眼控后重置。</p>' +
+      '<div class="eyeTuneRows">' +
+      rows +
+      '</div><p class="tuneFeedback" role="status">' +
+      esc(feedback || '换了坐姿，点「快速回中」只看一个点。单侧偏差可以单独校准。') +
+      '</p>' +
+      '<div class="eyeSettingActions">' +
+      '<button data-eye="undoTrim" ' +
+      (historyStack.length ? '' : 'disabled') +
+      '>撤销上一步</button>' +
+      action('resetTrim', '微调归零') +
+      action('recenter', '快速回中') +
+      action('calibrate', '完整校准', 'border') +
+      action('test', '开始试选', 'primary') +
+      '</div></div>'
+    foot.innerHTML = '<b id="eyeHint">长闭眼返回本题</b><span id="eyeSignal">' + esc(eyeQuality) + '</span>'
+  }
+  function changeTrim(key, delta) {
+    if (!Object.hasOwn(directions, key) || Math.abs(delta) !== 5 || Math.abs(trims[key] + delta) > 20)
+      return
+    saveAdjustment()
+    trims[key] += delta
+    applyProfile()
+    tuneView(directions[key] + '已调整，可进入试选检查效果。')
+    panel
+      .querySelector('[data-trim="' + key + '"][data-delta="' + delta + '"]')
+      ?.focus({ preventScroll: true })
+  }
+  function undoTrim() {
+    const prev = historyStack.pop()
+    if (!prev) return
+    initialProfile = prev.base
+    trims = prev.trims
+    applyProfile()
+    tuneView('已恢复上一步的校准和微调。')
+  }
+  function resetTrim() {
+    if (Object.values(trims).some(Boolean)) saveAdjustment()
+    trims = { ...neutral }
+    applyProfile()
+    tuneView('四向微调已归零，保留校准结果。')
+  }
+  function practice(message = '试选不计入成绩，请按提示看文字或字母并慢眨。') {
+    practiceScore = new EyeTrials(mode, performance.now())
     drawPractice(message)
+  }
+  function settleTrial(result) {
+    const goal = ABC[result.goal]
+    const feedback =
+      result.outcome === 'hit'
+        ? '命中 ' + goal
+        : result.outcome === 'wrong'
+          ? '目标 ' + goal + '，选中 ' + ABC[result.selected]
+          : result.outcome === 'unconfirmed'
+            ? '锁定 ' + goal + ' 后未确认'
+            : '未锁定 ' + goal
+    if (practiceScore.current) drawPractice(feedback)
+    else showReport()
+  }
+  let trialTitle = ''
+  function trialClock() {
+    if (phase !== 'practice' || !practiceScore?.current) return
+    const now = performance.now(),
+      trial = practiceScore.current
+    if (now >= trial.deadline) {
+      const ended = practiceScore.tick(now)
+      if (ended) settleTrial(ended)
+      return
+    }
+    const preview = now < trial.readyAt
+    if (!preview && $('trialPrompt')?.textContent !== trialTitle) {
+      $('trialPrompt').textContent = trialTitle
+      updateReadingBand()
+    }
+    const text = preview ? '先读提示' : '剩 ' + Math.ceil((trial.deadline - now) / 1000) + ' 秒'
+    if ($('trialTime') && $('trialTime').textContent !== text) $('trialTime').textContent = text
+    trialTimer = setTimeout(
+      trialClock,
+      Math.min(200, Math.max(10, (preview ? trial.readyAt : trial.deadline) - now)),
+    )
   }
   function drawPractice(message) {
     inMenu = true
     const labels = ['A quiet morning', 'A bright afternoon', 'A cool evening', 'A starry night']
-    const score = practiceScore,
-      goal = ABC[score.index]
+    const report = practiceScore.summary(),
+      trial = practiceScore.current,
+      goal = ABC[trial.goal]
     const tryChoice = (i, byBlink) => {
       if (!byBlink) {
-        drawPractice('点击了 ' + ABC[i] + '，请用慢眨进行检测。')
+        $('trialMessage').textContent = '点击不计入检测。请看提示位置，慢眨确认。'
         return
       }
-      const correct = i === score.index
-      score.total++
-      if (correct) score.hits++
-      score.index = (score.index + 1) % 4
-      const tip =
-        score.total % 4 === 0 && score.hits / score.total < 0.75
-          ? mode === 'scan'
-            ? ' · 等字母变蓝再慢眨'
-            : ' · 建议重新校准'
-          : ''
-      drawPractice((correct ? '命中 ' : '目标 ' + goal + '，选中 ') + ABC[i] + tip)
+      const result = practiceScore.choose(i, performance.now())
+      if (result) settleTrial(result)
     }
-    const scoreText = score.total ? ' · 眨眼命中 ' + score.hits + ' / ' + score.total : ''
+    trialTitle =
+      mode === 'scan'
+        ? '等待字母 ' + goal
+        : trial.target === 'text'
+          ? '看选项文字「' + labels[trial.goal] + '」'
+          : '看字母 ' + goal
     screen(
       'practice',
-      '<h2>请看 ' +
-        goal +
-        ' · ' +
-        esc(labels[score.index]) +
-        '</h2><p>' +
-        esc(message + scoreText) +
+      '<h2 id="trialPrompt">请先看这里</h2><p class="trialRow">' +
+        (trial.index + 1) +
+        ' / 8　·　<span id="trialTime"></span>　·　眨眼命中 ' +
+        report.hits +
+        ' / ' +
+        report.total +
+        '</p><p id="trialMessage">' +
+        esc(message) +
         '</p><p id="eyeSignal">' +
         esc(eyeQuality) +
         '</p>',
-      labels.map((txt, i) => task(ABC[i], txt, (blink) => tryChoice(i, blink))),
+      labels.map((txt, i) => ({ ...task(ABC[i], txt, (blink) => tryChoice(i, blink)), trialIndex: i })),
     )
+  }
+  function observeTrial(event, now) {
+    const trial = practiceScore.current
+    // A fixation begun before the goal appeared cannot count as a timed
+    // lock or submission, including the first frame after the countdown.
+    if (guide.preview && now >= trial.readyAt && now < trial.deadline) {
+      guide.preview = false
+      tracker.clear(now)
+      return true
+    }
+    const option = event.confirmable ? options[event.idx] : null
+    const timeout = practiceScore.observe(now, {
+      lock: option?.trialIndex ?? -1,
+      blink: event.miss === 'unlocked' || (now < trial.readyAt && !!event.choose),
+    })
+    if (timeout) {
+      settleTrial(timeout)
+      return true
+    }
+    if (now < trial.readyAt) return true
+    return false
+  }
+  function showReport() {
+    inMenu = true
+    phase = 'report'
+    resetFrame()
+    guide = { reading: true, visible: -1 }
+    focus = []
+    items = []
+    const data = practiceScore.summary()
+    const time = (n) => (n == null ? '—' : (n / 1000).toFixed(2) + ' s')
+    const groups =
+      mode === 'grid'
+        ? { ...directions, text: '文字', letter: '字母' }
+        : mode === 'sides'
+          ? { text: '文字', letter: '字母' }
+          : { A: 'A', B: 'B', C: 'C', D: 'D' }
+    // Sides mode groups A/B and C/D before the individual choice. Report
+    // actual final targets only. The position of the letter is not a gaze label.
+    const rows = Object.entries(groups)
+      .map(([key, label]) => {
+        const r = data.groups[key]
+        return (
+          '<tr><th scope="row">' +
+          label +
+          '</th><td>' +
+          r.hits +
+          ' / ' +
+          r.total +
+          '</td><td>' +
+          r.wrong +
+          '</td><td>' +
+          r.noLock +
+          '</td><td>' +
+          r.unconfirmed +
+          '</td><td>' +
+          time(r.medianLockMs) +
+          '</td></tr>'
+        )
+      })
+      .join('')
+    const rec = Object.hasOwn(directions, data.recommendation) ? data.recommendation : null
+    bar.innerHTML =
+      '<b>' + ic('eye', 20) + '试选结果</b><div>' + action('return', '返回答题') + closeButton + '</div>'
+    panel.className = 'eyeSettings'
+    panel.innerHTML =
+      '<div class="eyeSettingBox"><div class="reportHeading"><h2>眨眼命中 ' +
+      data.hits +
+      ' / ' +
+      data.total +
+      '</h2><b>' +
+      modeName[mode] +
+      '</b></div>' +
+      '<p>' +
+      esc(data.advice) +
+      '</p><div class="reportScroll"><table><thead><tr><th>目标</th><th>命中</th><th>误选</th><th>未锁定</th><th>未确认</th><th>中位用时</th></tr></thead><tbody>' +
+      rows +
+      '</tbody></table></div>' +
+      '<p>误选 ' +
+      data.wrong +
+      ' 次，未锁定 ' +
+      data.noLock +
+      ' 次，已锁定但未确认 ' +
+      data.unconfirmed +
+      ' 次。' +
+      (mode === 'scan' ? '用时表示等待轮选的时间。' : '中位用时从读题保护结束算到锁定目标。') +
+      '</p>' +
+      '<p class="tuneFeedback">预读时出现候选锁定 ' +
+      data.readingLocks +
+      ' 次，无目标慢眨 ' +
+      data.extraBlinks +
+      ' 次。仅供本轮诊断。</p>' +
+      '<div class="eyeSettingActions">' +
+      action('exportTrial', '导出匿名报告') +
+      action('adjust', '方向微调', 'border') +
+      (rec ? '<button class="border" data-tune="' + rec + '">校准' + directions[rec] + '</button>' : '') +
+      action('test', '再测一次', 'primary') +
+      '</div></div>'
+    foot.innerHTML = '<b id="eyeHint">长闭眼返回本题</b><span>报告不含图像、原始视线或题目</span>'
+  }
+  function exportTrial() {
+    if (phase !== 'report' || !practiceScore) return
+    const a = document.createElement('a')
+    a.download = 'blingbling-eye-report.json'
+    const url = URL.createObjectURL(
+      new Blob([JSON.stringify(practiceScore.summary(), null, 2)], { type: 'application/json' }),
+    )
+    a.href = url
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 2000)
   }
   function openPractice() {
     if (phase === 'practice') resume()
     else practice()
   }
+
   function status() {
     const position = q
       ? '第 ' + num(q.ch) + ' 章　' + esc(kinds[q.kind]) + '　' + (pos + 1) + ' / ' + group.length
@@ -502,7 +842,7 @@
       (phase === 'practice'
         ? action('test', '返回答题')
         : action('menu', ic('list', 18) + '菜单') + action('test', '试选')) +
-      action('rightTune', '右侧校准') +
+      action('adjust', '方向微调') +
       action('calibrate', ic('refresh', 16) + '校准') +
       closeButton +
       '</div>'
@@ -521,8 +861,13 @@
     if (options.length === 2) return '看下方选项的文字，等对应字母变蓝'
     return '看选项文字约半秒，字母变蓝后慢眨'
   }
-  function highlight(e) {
+  function highlight(e, capturedAt = performance.now()) {
     const target = e.ready ? options[e.idx] : null
+    clearTimeout(staleCue)
+    // Also revoke the visible lock when no new inference arrives. Tracker
+    // rejects gaps over 300 ms even at the slowest supported frame rate.
+    if (target)
+      staleCue = setTimeout(() => highlight({ idx: -1 }), Math.max(0, capturedAt + 300 - performance.now()))
     // No hover preview. Don't repaint the answer cards on every camera frame.
     if (guide.visible !== (target ? e.idx : -1)) {
       guide.visible = target ? e.idx : -1
@@ -532,12 +877,36 @@
     }
     if (e.hint && !issueSince) issueSince = performance.now()
     if (!e.hint) issueSince = 0
+    const canConfirm = !!(target && e.confirmable)
+    if (guide.confirmable !== canConfirm || guide.lastChoice !== e.idx) {
+      guide.confirmable = canConfirm
+      guide.lastChoice = e.idx
+      panel
+        .querySelectorAll('.eyeTarget')
+        .forEach((el, i) => (el.dataset.confirmable = String(canConfirm && i === e.idx)))
+    }
+    if (e.interrupted) guide.retryUntil = performance.now() + 1600
+    if (canConfirm) guide.retryUntil = 0
     const text =
       e.hint && performance.now() - issueSince > 320
         ? e.hint
-        : target
-          ? '已锁定 ' + target.tag + (target.list ? '　·　慢眨展开' : '　·　慢眨确认')
-          : hint()
+        : performance.now() < guide.retryUntil
+          ? '识别中断，请重新注视后慢眨'
+          : canConfirm
+            ? '已锁定 ' +
+              target.tag +
+              (target.list
+                ? '　·　慢眨展开'
+                : tracker.fps && tracker.fps < 8
+                  ? '　·　慢眨约半秒'
+                  : '　·　慢眨确认')
+            : target
+              ? tracker.down !== null
+                ? '请睁眼完成本次眨眼'
+                : '保持注视，等待确认'
+              : tracker.fps && tracker.fps < 8
+                ? '帧率偏低，请看稳后慢眨约半秒'
+                : hint()
     if ($('eyeHint').textContent !== text) $('eyeHint').textContent = text
   }
   function autoRead(t) {
@@ -612,12 +981,16 @@
       dwell: profile.noisy ? 580 : mode === 'sides' ? 550 : 460,
     }
     issueSince = 0
+    if (phase === 'practice') {
+      guide.preview = performance.now() < practiceScore.current.readyAt
+    }
     status()
     const grid = options.length >= 3
     const prompt = '<div class="eyeQ">' + caption + '</div>'
     panel.className = grid ? (options.length === 3 ? 'eyeGrid eyeThree' : 'eyeGrid') : 'eyeSides'
     panel.innerHTML =
       (grid ? '' : prompt) + options.map((v, i) => (grid && i === 2 ? prompt : '') + tile(v, i)).join('')
+    if (phase === 'practice') trialClock()
     // The center dead zone grows with the actual question block (code, bilingual text).
     updateReadingBand()
     readScroll = [...panel.querySelectorAll('.eyeQ,.eyeTarget')].map((el) => ({
@@ -628,12 +1001,19 @@
   function updateReadingBand() {
     const prompt = panel.querySelector('.eyeQ')
     if (!prompt) return
-    const textHeight = prompt.getBoundingClientRect().height
+    const rect = prompt.getBoundingClientRect()
+    const textHeight = rect.height
+    const host = panel.getBoundingClientRect()
+    if (!host.height) return
+    if (options.length > 2) guide.promptY = textHeight / (host.height * 0.6) + 0.035
+    else guide.promptBottom = (rect.bottom - host.top - host.height * 0.5) / (host.height * 0.3) + 0.035
     guide.minY = Math.max(0.54, Math.min(0.84, textHeight / Math.max(1, panel.clientHeight) / 0.6 + 0.08))
   }
   window.addEventListener('resize', () => {
     if (eye.open && tracker) {
+      viewId++
       tracker.clear(performance.now() + 460)
+      if (options.length) highlight({ idx: -1 })
       updateReadingBand()
     }
   })
@@ -907,12 +1287,13 @@
     const toggle = mode === 'grid' ? 'sides' : mode === 'sides' ? 'scan' : profile.mode
     screen('tracking', '<h2>眼控设置</h2><p>当前使用' + modeName[mode] + '，切到后台会关闭摄像头。</p>', [
       task('◎', '校准与试选', () => {
-        screen('adjust', '<h2>校准与试选</h2><p>试选不会修改答题进度</p>', [
-          task('右', '只校准右侧', () => calibrate(false, true)),
-          task('试', '试选', () => practice()),
-          task('全', '重新校准全部', () => calibrate()),
-          task('↩', '返回答题', resume),
-        ])
+        screen(
+          'directions',
+          '<h2>选择要校准的方向</h2><p>长闭眼回到答题。顶部可试选或完整校准。</p>',
+          Object.entries(directions).map(([key, label]) =>
+            task(label[0], label + '校准', () => calibrate(key)),
+          ),
+        )
       }),
       toggle !== mode
         ? task('⇄', '切到' + modeName[toggle], () => {
@@ -937,12 +1318,24 @@
       select(+button.dataset.option)
       return
     }
+    if (button.dataset.trim) return changeTrim(button.dataset.trim, Number(button.dataset.delta))
+    if (button.dataset.tune) return calibrate(button.dataset.tune)
     const handlers = {
       exit: finish,
       start,
       menu: menuToggle,
       test: openPractice,
-      rightTune: () => calibrate(false, true),
+      adjust: () => tuneView(),
+      undoTrim,
+      resetTrim,
+      exportTrial,
+      recenter: () => calibrate('center'),
+      return: resume,
+      cancelCal: () => {
+        cal = null
+        applyProfile()
+        resume()
+      },
       calibrate,
     }
     handlers[button.dataset.eye]?.()

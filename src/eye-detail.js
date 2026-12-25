@@ -2,9 +2,11 @@
 // follow the original frame, projected onto each eye's corner-to-corner axis.
 const EyeDetail = (() => {
   'use strict'
-  const clamp = (x) => Math.max(0, Math.min(1, x))
+  // This factory is shared verbatim with the worker and must be self-contained.
   function create() {
-    const patch = document.createElement('canvas')
+    const clamp = (x) => Math.max(0, Math.min(1, x))
+    const patch =
+      typeof document === 'undefined' ? new OffscreenCanvas(224, 112) : document.createElement('canvas')
     patch.width = 224
     patch.height = 112
     const ctx = patch.getContext('2d', { willReadFrequently: true })
@@ -165,5 +167,138 @@ const EyeDetail = (() => {
     }
     return { measure, close }
   }
-  return { create }
+
+  // A session owns a single backend. Do not queue frames while processing,
+  // re-use a previous gaze sample or let a late frame cross an exit/resize.
+  async function openPipeline(signal) {
+    signal?.throwIfAborted()
+    let worker,
+      model,
+      detail,
+      stopped = false,
+      busy = false,
+      last = -Infinity,
+      stale = 0,
+      cancel
+    try {
+      if (
+        typeof Worker === 'function' &&
+        typeof createImageBitmap === 'function' &&
+        typeof OffscreenCanvas === 'function' &&
+        window.openEyeWorker
+      ) {
+        worker = await window.openEyeWorker(signal)
+      }
+      signal?.throwIfAborted()
+      if (!worker) await useMain()
+      signal?.throwIfAborted()
+      signal?.addEventListener('abort', close, { once: true })
+    } catch (error) {
+      close()
+      throw error
+    }
+    async function useMain() {
+      worker?.close()
+      worker = null
+      const local = await window.openEyeModel(signal)
+      if (stopped) return local.close()
+      model = local
+      detail = create()
+    }
+
+    function close() {
+      if (stopped) return
+      stopped = true
+      signal?.removeEventListener('abort', close)
+      cancel?.()
+      worker?.close()
+      detail?.close()
+      model?.close()
+    }
+    // Capture once before crossing the worker boundary. Recycle a late bitmap
+    // even when a tab switch or a stalled decoder has cancelled the request.
+    function capture(video) {
+      return new Promise((resolve, reject) => {
+        const abort = () => {
+          if (cancel !== abort) return
+          cancel = null
+          clearTimeout(timer)
+          reject(new Error('Eye capture interrupted'))
+        }
+        const timer = setTimeout(abort, 800)
+        cancel = abort
+        try {
+          createImageBitmap(video).then((bitmap) => {
+            if (cancel !== abort) {
+              bitmap.close()
+              return
+            }
+            clearTimeout(timer)
+            cancel = null
+            resolve(bitmap)
+          }, abort)
+        } catch {
+          abort()
+        }
+      })
+    }
+    async function detect(video, time) {
+      if (stopped || busy || !Number.isFinite(time) || time <= last) return null
+      const width = video.videoWidth ?? video.width,
+        height = video.videoHeight ?? video.height
+      if (!(width > 0 && height > 0)) return null
+      last = time
+      busy = true
+      const started = performance.now()
+      try {
+        let data
+        if (worker) {
+          let image
+          try {
+            image = await capture(video)
+            if (stopped || image.width !== width || image.height !== height) return null
+            data = await worker.detect(image, time)
+          } catch {
+            // A backend failure never reruns inference on a different frame
+            // with the same timestamp. Resume with a fresh main-thread frame.
+            if (!stopped) await useMain()
+            return null
+          } finally {
+            image?.close()
+          }
+        } else {
+          const result = model.detectForVideo(video, time)
+          const fine = detail.measure(
+            video,
+            result.faceLandmarks.length === 1 ? result.faceLandmarks[0] : null,
+          )
+          data = { result, fine }
+        }
+        if (
+          stopped ||
+          width !== (video.videoWidth ?? video.width) ||
+          height !== (video.videoHeight ?? video.height)
+        )
+          return null
+        // A worker can keep responding after the usable frame window, yet
+        // before its hard timeout. Avoid an endless stream of discarded frames.
+        if (performance.now() - started > 280) {
+          if (worker && ++stale >= 3) await useMain()
+          return null
+        }
+        stale = 0
+        return { result: data.result, fine: data.fine }
+      } finally {
+        busy = false
+      }
+    }
+    return {
+      detect,
+      close,
+      get backend() {
+        return worker ? 'worker' : 'main'
+      },
+    }
+  }
+  return { create, openPipeline }
 })()

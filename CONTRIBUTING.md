@@ -9,20 +9,22 @@ Use Node.js 22 and Python 3.9 or later with `python3` on PATH. Playwright is use
 ```sh
 npm ci --ignore-scripts
 npm test
+npm run benchmark:eye
 npx --no-install playwright install chromium
 npm run test:browser
 ```
 
-The Node suite checks the parser, command-line builder and gaze logic. Browser checks cover Office imports, all five downloads, keyboard and pointer input, independent reviews, backup isolation, mobile layouts and offline private builds. Set `BLING_CHROME=1` to use a local Chrome installation instead of the Playwright browser.
+The Node suite checks the parser, command-line builder and gaze logic. The [fixed-seed benchmark](docs/eye-validation.md) gates changes across eight synthetic conditions and three frame rates. Browser checks cover Office imports, all five downloads, keyboard and pointer input, independent reviews, backup isolation, mobile layouts, offline private builds, gaze controls, interrupted startups and inference fallbacks. Set `BLING_CHROME=1` to use a local Chrome installation instead of the Playwright browser.
 
 ### Optional detector integration
 
 ```sh
 python3 tools/offline.py -o ../blingbling-offline.html
-node tests/vision/practice.cjs ../blingbling-offline.html
+npm run test:vision
+BLING_CAMERA_FPS=5 node tests/vision/practice.cjs ../blingbling-offline.html
 ```
 
-Use the sample build for this check. It supplies a known first question. The test injects a synthetic camera stream and uses the real detector without external requests. The initial build may fetch the four [verified assets](docs/third-party.md). Add `--offline` to reuse a populated cache without network access.
+Use the sample build for this check. It supplies a known first question. The tests exercise both inference backends, intercept model requests with local fixtures, then run the bundled detector with a synthetic video stream offline. No real camera is used. The initial build may fetch the four [verified assets](docs/third-party.md). Add `--offline` to reuse a populated cache without network access.
 
 ### Changing the examples
 
