@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>blingbling · Local Office importer tests</title>
+<main>
+  <h1>Office importer checks</h1>
+  <p>These tests use small in-memory fixtures. They never read a personal file.</p>
+  <pre id="result"></pre>
+</main>
+<script src="../src/office.js"></script>
+<script src="../src/io.js"></script>
+<script>
+(async () => {
+  'use strict';
+  const log = document.querySelector('#result');
+  const write = line => log.textContent += line+'\n';
+  function check(label, value) {
+    if (!value) throw new Error(label);
+    write('PASS '+label);
+  }
+  async function rejects(label, file, pattern = /./) {
+    try { await DeckOffice.read(file); }
+    catch (e) { check(label, pattern.test(e.message)); return; }
+    throw new Error('Unexpected success — '+label);
+  }
+  const u16 = n => [n & 255, n >>> 8 & 255];
+  const u32 = n => [...u16(n),...u16(n >>> 16)];
+  const encode = value => new TextEncoder().encode(value);
+  async function zip(filename, entries, method=8, corrupt=false) {
+    const local = [], central = [];
+    for (const [path, content] of entries) {
+      const name = encode(path), value = encode(content);
+      const stream = method === 8 ? new Blob([value]).stream().pipeThrough(new CompressionStream('deflate-raw')) : null;
+      const body = stream ? new Uint8Array(await new Response(stream).arrayBuffer()) : value;
+      let crc = 0xffffffff;
+      for (const c of value) {
+        crc ^= c;
+        for (let bit=0; bit<8; bit++) crc = crc & 1 ? (crc >>> 1)^0xedb88320 : crc >>> 1;
+      }
+      const header = [20,0,0,0,method,0,0,0,0,0,...u32(corrupt?0:~crc),
+        ...u32(body.length),...u32(value.length),...u16(name.length),0,0];
+      central.push(80,75,1,2,20,0,...header,...new Array(10).fill(0),...u32(local.length),...name);
+      local.push(80,75,3,4,...header,...name,...body);
+    }
+    const end = [80,75,5,6,0,0,0,0,...u16(entries.length),...u16(entries.length),...u32(central.length),...u32(local.length),0,0];
+    return new File([new Uint8Array([...local,...central,...end])], filename);
+  }
+  const documentXML = body => '<w:document xmlns:w="urn:word"><w:body>'+body+'</w:body></w:document>';
+  const paragraph = text => '<w:p><w:r><w:t>'+text+'</w:t></w:r></w:p>';
+  const word = 'word/document.xml';
+  const sample = documentXML(['Which is a vowel?', 'A. A','B. B','答案：A','Option Translations: 字母 A | 字母 B','解析：A is a vowel.','The letter B is a vowel.','Answer: False'].map(paragraph).join(''));
+  const text = await DeckOffice.read(await zip('quiz.docx',[[word,sample]]));
+  check('DOCX paragraphs, explanation and question break',text.filename==='quiz.txt' && text.text.includes('vowel.\n\nThe letter'));
+  const table = '<w:tbl>'+[['type','question','A','B','answer'],['mcq','Which, if any?','A "quote"','No','A']].map(
+    row=>'<w:tr>'+row.map(cell=>'<w:tc>'+paragraph(cell)+'</w:tc>').join('')+'</w:tr>').join('')+'</w:tbl>';
+  const csv = await DeckOffice.read(await zip('quiz.DOCX',[[word,documentXML(table)]],0));
+  check('Uncompressed DOCX table and CSV escaping',csv.filename==='quiz.csv' && csv.text.includes('"Which, if any?","A ""quote"""'));
+  const sheet = content => '<worksheet><sheetData>'+content+'</sheetData></worksheet>';
+  const rows = '<row><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c></row>'+
+    '<row><c r="A2" t="inlineStr"><is><t>tf</t></is></c><c r="C2" t="s"><v>4</v></c><c r="D2" t="b"><v>1</v></c></row>';
+  const book = [
+    ['xl/workbook.xml','<workbook xmlns:r="urn:rel"><sheets><sheet r:id="id2"/><sheet r:id="id1"/></sheets></workbook>'],
+    ['xl/_rels/workbook.xml.rels','<Relationships><Relationship Id="id2" Target="/xl/worksheets/sheet2.xml"/></Relationships>'],
+    ['xl/sharedStrings.xml','<sst><si><t>type</t></si><si><t>chapter</t></si><si><t>question</t></si><si><t>answer</t></si><si><r><t>A is</t></r><r><t> a vowel.</t></r></si></sst>'],
+    ['xl/worksheets/sheet1.xml',sheet('')]
+  ];
+  const xlsx = items => zip('quiz.xlsx',[...book,['xl/worksheets/sheet2.xml',sheet(items)]]);
+  const excel = await DeckOffice.read(await xlsx(rows));
+  check('First workbook tab, sparse columns and rich text',excel.text.includes('"tf","","A is a vowel.","true"'));
+  await rejects('Formula',await xlsx(rows.replace('<v>1</v>','<f>1+1</f><v>2</v>')),/公式/);
+  await rejects('Invalid archive',new File(['not a document'],'not.docx'));
+  await rejects('Mixed table and paragraphs',await zip('doc.docx',[[word,documentXML(paragraph('header')+table)]]),/表格/);
+  await rejects('Duplicate ZIP members',await zip('doc.docx',[[word,sample],[word,sample]]));
+  await rejects('Unexpected ZIP paths',await zip('doc.docx',[[word,sample],['../stray.xml','']]));
+  await rejects('Invalid ZIP CRC',await zip('doc.docx',[[word,sample]],8,true));
+  await rejects('Document type declaration',await zip('doc.docx',[[word,'<!DOCTYPE doc>'+sample]]),/XML/);
+  await rejects('File too large',{name:'file.docx',size:11*1024*1024},/10 MiB/);
+  if (globalThis.DeckIO) {
+    for (const [file, count] of [[text,2],[csv,1],[excel,1]]) {
+      const deck = DeckIO.parse(file.text, file.filename);
+      check('End-to-end '+file.filename,deck.questions.length === count);
+    }
+  }
+  document.body.dataset.status = 'pass';
+})().catch(e=>{
+  document.querySelector('#result').textContent += 'FAIL '+e.stack;
+  document.body.dataset.status = 'fail';
+});
+</script>
+</html>

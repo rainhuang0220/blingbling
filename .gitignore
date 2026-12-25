@@ -1,0 +1,29 @@
+# Local tools
+.DS_Store
+node_modules/
+__pycache__/
+*.pyc
+*.log
+.env*
+.playwright/
+test-results/
+playwright-report/
+
+# Personal material and generated bundles
+/private/
+/decks/
+/dist/
+/cache/
+/blingbling-cache/
+*.task
+*.wasm
+/*.html
+!/index.html
+blingbling-backup-*.json
+blingbling-deck.json
+questions.json
+*.docx
+*.xlsx
+*.pdf
+!examples/sample.docx
+!examples/sample.xlsx

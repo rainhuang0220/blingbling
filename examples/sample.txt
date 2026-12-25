@@ -1,0 +1,39 @@
+Type: mcq
+Chapter: Words
+Which word means “fast”?
+A. Quick
+B. Quiet
+C. Cold
+D. Dark
+Answer: A
+Translation: 哪个单词表示“快速的”？
+Option translations: 快速的 | 安静的 | 冷的 | 黑暗的
+Explanation: Quick and fast can both describe speed. 两者都能形容速度。
+
+题型：判断题
+章节：Words
+题目：A week has eight days.
+答案：错误
+翻译：一周有八天。
+解析：A week has seven days. 一周有七天。
+
+Type: fill
+Chapter: Numbers
+Question: Write the next number in English. One, two, ____.
+Answer: three
+Aliases: Three | THREE
+Translation: 用英语写出下一个数字。一，二，____。
+Explanation: The word for 3 is three. 数字 3 的英文是 three。
+
+题型：匹配题
+章节：Words
+题目：Match each item to the place where you would usually find it.
+左列：A pillow | A frying pan | A toothbrush
+A. Kitchen
+B. Bathroom
+C. Bedroom
+答案：C A B
+翻译：把每件物品与通常存放它的房间配对。
+左列翻译：枕头 | 平底锅 | 牙刷
+选项翻译：厨房 | 浴室 | 卧室
+解析：Pillows belong on beds. 枕头通常放在卧室的床上。

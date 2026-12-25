@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#fafaf6" />
+    <meta
+      name="description"
+      content="Practice your own questions with a keyboard, a pointer or a blink. Save your progress on this device."
+    />
+    <title>blingbling</title>
+    <link rel="icon" href="assets/mark.svg" />
+    <link rel="stylesheet" href="src/base.css" />
+    <link rel="stylesheet" href="src/eye.css" />
+    <link rel="stylesheet" href="src/site.css" />
+  </head>
+  <body>
+    <div id="library">
+      <header class="homeTop">
+        <div class="wrap row">
+          <div class="wordmark"><img src="assets/mark.svg" width="40" height="40" alt="" />blingbling</div>
+          <div class="homeTools">
+            <span id="localStatus"><i data-icon="lock"></i>数据保存在本机</span>
+            <button data-ui="help"><i data-icon="help"></i>使用指南</button>
+          </div>
+        </div>
+      </header>
+      <div class="wrap" role="main">
+        <section class="welcome">
+          <div>
+            <h1>今天练点什么？</h1>
+            <p>导入自己的题目，用鼠标、键盘或眨眼作答。</p>
+            <div class="welcomeActions">
+              <button class="primary" data-ui="import"><i data-icon="import"></i>导入题目</button>
+              <button class="border" data-ui="new"><i data-icon="plus"></i>手动出题</button>
+            </div>
+          </div>
+          <img src="assets/wave.svg" class="wave" alt="" />
+        </section>
+        <section aria-labelledby="shelfTitle">
+          <div class="shelfHead row">
+            <h2 id="shelfTitle">我的练习 <span id="deckCount"></span></h2>
+            <label class="search"
+              ><i data-icon="search"></i
+              ><input type="search" id="find" placeholder="搜索练习" aria-label="搜索练习"
+            /></label>
+          </div>
+          <div id="decks" aria-live="polite"></div>
+        </section>
+        <div class="footline">
+          <button data-ui="templates"><i data-icon="file"></i>下载导入模板</button
+          ><span>JSON · CSV · TXT · DOCX · XLSX</span>
+        </div>
+      </div>
+    </div>
+    <div id="practice" hidden>
+      <header class="top">
+        <div class="topin">
+          <button class="wordmark homeLink" data-ui="home" title="返回首页" aria-label="返回首页">
+            <i data-icon="left"></i><img src="assets/mark.svg" width="35" height="35" alt="" /><b
+              >blingbling</b
+            >
+          </button>
+          <nav id="modes" aria-label="切换练习区"></nav>
+          <div class="tools">
+            <span id="saved" aria-live="polite"></span>
+            <button id="eyeStart" class="border" aria-label="眼控刷题" title="眼控刷题"></button>
+            <button
+              data-act="settings"
+              class="icon"
+              id="settings"
+              aria-label="设置与进度备份"
+              title="设置与进度备份"
+            ></button>
+          </div>
+        </div>
+      </header>
+      <div class="shell">
+        <aside><div class="sidein" id="side"></div></aside>
+        <main>
+          <div class="hero"><div id="heroText"></div></div>
+          <div id="controls"></div>
+          <div id="sheet"></div>
+          <div id="under"></div>
+          <div class="cheats" id="keys">
+            <span><kbd>←</kbd><kbd>→</kbd> 切题</span><span><kbd>↑</kbd><kbd>↓</kbd> 移动选项</span
+            ><span><kbd>Space</kbd> 选中</span><span><kbd>Enter</kbd> 核对</span
+            ><span><kbd>Esc</kbd> 暂停跳转</span>
+          </div>
+        </main>
+      </div>
+    </div>
+    <dialog id="dialog" aria-labelledby="dTitle"></dialog>
+    <div id="notice" role="status" hidden></div>
+    <dialog id="eye" aria-label="眼控刷题">
+      <div id="eyeTop"></div>
+      <div id="eyeBody"></div>
+      <div id="eyeFoot"></div>
+      <video id="eyeCam" muted playsinline disablepictureinpicture hidden></video>
+    </dialog>
+    <noscript>请启用 JavaScript 来打开练习。</noscript>
+    <script src="src/io.js"></script>
+    <script src="src/office.js"></script>
+    <script src="src/templates.js"></script>
+    <script src="src/samples.js"></script>
+    <script src="src/app.js"></script>
+    <script src="src/library.js"></script>
+    <script src="src/vision.js"></script>
+    <script src="src/eye-detail.js"></script>
+    <script src="src/gaze.js"></script>
+    <script src="src/eye.js"></script>
+  </body>
+</html>

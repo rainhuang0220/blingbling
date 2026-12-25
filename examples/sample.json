@@ -1,0 +1,44 @@
+{
+  "title": "Everyday English · 日常英语",
+  "questions": [
+    {
+      "type": "mcq",
+      "chapter": "Words",
+      "question": "Which word means “fast”?",
+      "options": ["Quick", "Quiet", "Cold", "Dark"],
+      "answer": "A",
+      "translation": "哪个单词表示“快速的”？",
+      "optionTranslations": ["快速的", "安静的", "冷的", "黑暗的"],
+      "explanation": "Quick and fast can both describe speed. 两者都能形容速度。"
+    },
+    {
+      "type": "tf",
+      "chapter": "Words",
+      "question": "A week has eight days.",
+      "answer": false,
+      "translation": "一周有八天。",
+      "explanation": "A week has seven days. 一周有七天。"
+    },
+    {
+      "type": "fill",
+      "chapter": "Numbers",
+      "question": "Write the next number in English. One, two, ____.",
+      "answer": "three",
+      "aliases": ["Three", "THREE"],
+      "translation": "用英语写出下一个数字。一，二，____。",
+      "explanation": "The word for 3 is three. 数字 3 的英文是 three。"
+    },
+    {
+      "type": "match",
+      "chapter": "Words",
+      "question": "Match each item to the place where you would usually find it.",
+      "left": ["A pillow", "A frying pan", "A toothbrush"],
+      "options": ["Kitchen", "Bathroom", "Bedroom"],
+      "answer": ["C", "A", "B"],
+      "translation": "把每件物品与通常存放它的房间配对。",
+      "leftTranslations": ["枕头", "平底锅", "牙刷"],
+      "optionTranslations": ["厨房", "浴室", "卧室"],
+      "explanation": "Pillows belong on beds. 枕头通常放在卧室的床上。"
+    }
+  ]
+}
