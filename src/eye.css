@@ -398,10 +398,7 @@
   font-size: 0.83em;
   font-weight: 450;
 }
-.armed[data-confirmable='false'] .eyeOpt strong {
-  border-color: #a8cce4;
-}
-.armed[data-confirmable='true'] .eyeOpt strong {
+.armed .eyeOpt strong {
   color: white;
   background: #007ac7;
   border-color: #007ac7;
@@ -532,7 +529,12 @@
   }
 }
 
-/* Leave the cards and question text still. Only signal a confirmed fixation at the letter. */
+/* The full button is the target. Color its existing border without reflow. */
+#eye .eyeTarget.armed {
+  background: #f5faff;
+  border-color: #007ac7;
+  box-shadow: 0 0 0 3px #007ac71a;
+}
 #eye .eyeTarget:not(:disabled):hover {
   color: #20304b;
 }
@@ -545,20 +547,12 @@
 #eye[data-reading='quiet'] #eyeHint {
   color: #49617a;
 }
-#eye[data-mode='sides'] .eyeQ {
-  padding-inline: clamp(12px, 13vw, 340px);
-}
 @media (prefers-reduced-motion: reduce) {
   #eye .eyeTarget:not(:disabled):hover {
     color: #20304b;
   }
   #eye .eyeOpt strong {
     transition: none;
-  }
-}
-@media (max-width: 760px) {
-  #eye[data-mode='sides'] .eyeQ {
-    padding-inline: 8px;
   }
 }
 @media (min-width: 900px) {
@@ -865,6 +859,38 @@
   #eye[data-phase='practice'] .eyeQ h2 {
     font-size: 16px;
   }
+}
+.eyeCompare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.eyeCompare div {
+  border: 1px solid #dce6ee;
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: 13px;
+  color: #526479;
+}
+.eyeCompare div:first-child {
+  background: #eef7ff;
+  border-color: #cfe3f9;
+  color: var(--blue);
+}
+.eyeCompare b {display:block; font-size:21px; font-weight:650}
+.eyeCompare ~ .eyeSettingActions {flex-wrap:wrap}
+#eye[data-phase='accuracyResult'] #eyeBody.eyeSettings {padding:12px 14px}
+#eye[data-phase='accuracyResult'] .eyeSettingBox {padding:18px 24px; width:min(100%,710px); max-width:710px}
+#eye[data-phase='accuracyResult'] .reportScroll {margin:10px 0}
+#eye[data-phase='accuracyResult'] .reportScroll :is(td,th) {padding:6px 8px}
+#eye[data-phase='accuracyResult'] .eyeSettingActions {margin-top:12px}
+#eye[data-phase='accuracyResult'] .eyeSettingBox .tuneFeedback {padding:9px 12px}
+@media (max-width: 650px) {
+  #eye[data-phase='accuracyResult'] .eyeSettingBox {padding:14px}
+  #eye[data-phase='accuracyResult'] .eyeCompare div {padding:8px}
+  #eye[data-phase='accuracyResult'] .eyeSettingActions {gap:6px}
 }
 
 @media (max-width: 460px) {

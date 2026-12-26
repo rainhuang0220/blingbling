@@ -34,7 +34,7 @@ Run from the project root with Python 3.9+ and Node.js 20+ on PATH. No npm insta
 python3 tools/offline.py --deck ../private/questions.json -o ../private/practice.html
 ```
 
-The full file embeds the camera runtime. The builder may fetch four pinned public assets and verifies their checksums. No questions are sent. When network use is disallowed, add `--offline` to require cached assets. If the model is unavailable and the user permits a lightweight file, use the command below. Practice then runs offline and the optional eye mode needs an initial network connection. Tell the user which version you made.
+The full file embeds the camera runtime. The builder may fetch five pinned public assets and verifies their checksums. No questions are sent. When network use is disallowed, add `--offline` to require cached assets. If the model is unavailable and the user permits a lightweight file, use the command below. Practice then runs offline and the optional eye mode needs an initial network connection. Tell the user which version you made.
 
 ```sh
 python3 tools/offline.py --lite --deck ../private/questions.json -o ../private/practice.html

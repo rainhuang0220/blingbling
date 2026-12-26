@@ -21,7 +21,11 @@
         drawSyntheticFace(rendered, ...pose)
         lastPose = pose
       }
-      ctx.drawImage(rendered, 0, 0)
+      const [x, y, zoom] = window.shiftFace || [0, 0, 0]
+      const scale = 1 + 0.07 * zoom
+      ctx.fillStyle = '#bfccd7'
+      ctx.fillRect(0, 0, 640, 480)
+      ctx.drawImage(rendered, 320 * (1 - scale) + 24 * x, 205 * (1 - scale) + 16 * y, 640 * scale, 480 * scale)
     }
     draw()
     const stream = canvas.captureStream(30)

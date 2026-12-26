@@ -64,7 +64,8 @@ function drawSyntheticFace(canvas, x = 0, y = 0, blink = 0) {
     tone(58, 205, 64, 42, '#6e341ef0')
     tone(51, 230, 46, 16, '#a55934bb')
     fill('M21 185 Q48 158 85 171 Q97 174 106 187 Q77 173 45 185 Q17 198 21 185', '#41271d')
-    let k = blink
+    // Anatomical left appears on the right in the unmirrored camera.
+    let k = Array.isArray(blink) ? blink[sign > 0 ? 0 : 1] : blink
     let center = 57
     tone(center, 212, 37, 21, '#ebb08b')
     let path = 'M26 218 Q49 ' + (191 + 47 * k) + ' 88 211 Q55 ' + (240 - 2 * k) + ' 26 218'

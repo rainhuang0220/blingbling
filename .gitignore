@@ -15,6 +15,13 @@ playwright-report/
 /dist/
 /cache/
 /blingbling-cache/
+/tools/gaze/upstream/
+/tools/gaze/THIRD_PARTY_LICENSES.txt
+/tools/gaze/runtime.js
+/tools/gaze/adapter-fit.js
+blingbling-gaze-v*.json
+blingbling-eye-report*.json
+*.features.json
 *.task
 *.wasm
 /*.html

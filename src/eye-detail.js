@@ -49,9 +49,11 @@ const EyeDetail = (() => {
           )
         )
           return null
-        const r = Math.ceil(0.39 * d),
-          sx = Math.floor(ix) - r,
-          sy = Math.floor(iy) - r
+        // Keep the crop tied to the eye corners, independent of the
+        // current iris prediction. A bad center must not drag the ROI.
+        const r = Math.ceil(0.50 * d),
+          sx = Math.floor(ox + ux * d * 0.5) - r,
+          sy = Math.floor(oy + uy * d * 0.5) - r
         if (sx < 0 || sy < 0 || sx + 2 * r > w || sy + 2 * r > h) return null
         const n = Math.min(112, 2 * r),
           step = (2 * r) / n
@@ -66,6 +68,7 @@ const EyeDetail = (() => {
           edge = 0
         // First estimate the local tonal range and check for glare or lost focus.
         // The second pass uses a soft dark-pixel threshold near the iris prior.
+        let mass = 0, inkX = 0, inkY = 0
         let cutoff = 0,
           span = 0,
           sxw = 0,
@@ -93,7 +96,16 @@ const EyeDetail = (() => {
                   coreSum += lum
                   if (lum > 243) glare++
                 }
-              } else if (r2 < 0.045 && lum < cutoff) {
+              } else if (lum < cutoff) {
+                // Independent dark mass inside a tapered aperture. The
+                // original pupil estimate below uses a local iris prior.
+                const h = (x - 0.5) / 0.43
+                const v = (2*y - top - bottom) / (bottom - top)
+                const weightInk = clamp(3 * (1 - h*h - v*v)) * clamp((cutoff - lum) / span)
+                mass += weightInk
+                inkX += weightInk * x
+                inkY += weightInk * y
+                if (r2 >= 0.045) continue
                 const weight = (1 - r2 / 0.045) * clamp((cutoff - lum) / span)
                 sum += weight
                 sxw += x * weight
@@ -133,7 +145,42 @@ const EyeDetail = (() => {
           clamp((d - 14) / 16) *
           clamp((0.15 - glare / core) / 0.105) *
           clamp((0.13 - shift) / 0.06)
-        return { x, y, quality }
+        if (mass < core * 0.025) return { x, y, quality }
+        return { x, y, quality, inkX: inkX / mass, inkY: inkY / mass }
+      }
+      // Bin luminance in the local coordinate system of the eye corners.
+      // Bilinear accumulation avoids whole-pixel jumps on a 20px eye.
+      // Contrast normalization is independent for each side of the face.
+      function texture({ox, oy, ux, uy, sx, sy, n, step, d}, rgba, stride, offset) {
+        const values = new Float32Array(96), mass = new Float32Array(96)
+        function add(i,j,w,v) {
+          if(i<0 || j<0 || i>=12 || j>=8) return
+          const k = j*12+i
+          values[k] += w*v
+          mass[k] += w
+        }
+        for(let j=0; j<n; j++) for(let i=0; i<n; i++) {
+          const dx = (sx+(i+.5)*step-ox)/d, dy = (sy+(j+.5)*step-oy)/d
+          const x = (dx*ux+dy*uy)*12-.5, y = (dy*ux-dx*uy)*12+3.5
+          if(x<=-1 || x>=12 || y<=-1 || y>=8) continue
+          const a = Math.floor(x), b = Math.floor(y), u = x-a, v = y-b
+          const k = 4*(j*stride+offset+i)
+          const lum = (77*rgba[k]+150*rgba[k+1]+29*rgba[k+2])/256
+          add(a,b,(1-u)*(1-v),lum)
+          add(a+1,b,u*(1-v),lum)
+          add(a,b+1,(1-u)*v,lum)
+          add(a+1,b+1,u*v,lum)
+        }
+        let sum=0,sq=0,num=0
+        for(let i=0;i<values.length;i++) if(mass[i]>.1) {
+          const v = values[i] /= mass[i]
+          sum+=v
+          sq+=v*v
+          num++
+        }
+        if(num<90 || sq/num-(sum/num)**2<36) return null
+        const mean=sum/num, std=Math.sqrt(sq/num-mean*mean+36)
+        return values.map((v,i)=>mass[i]>.1 ? Math.max(-3,Math.min(3,(v-mean)/std)) : 0)
       }
       try {
         const a = area(33, 133, 468, 159, 145, left),
@@ -144,12 +191,17 @@ const EyeDetail = (() => {
         ctx.drawImage(video, b.sx, b.sy, 2 * b.r, 2 * b.r, a.n, 0, b.n, b.n)
         const stride = a.n + b.n,
           rgba = ctx.getImageData(0, 0, stride, Math.max(a.n, b.n)).data
+        const ta=texture(a,rgba,stride,0), tb=texture(b,rgba,stride,a.n)
+        if (ta && tb) fail.texture = new Float32Array([...ta,...tb])
         const l = pupil(a, rgba, stride, 0),
           r = pupil(b, rgba, stride, a.n)
         if (!l || !r) return fail
         return {
           darkX: (l.x + r.x) / 2,
+          texture: fail.texture,
           darkY: (l.y + r.y) / 2,
+          inkX: (l.inkX + r.inkX) / 2,
+          inkY: (l.inkY + r.inkY) / 2,
           quality: Math.min(l.quality, r.quality),
           eyePixels: small,
         }
@@ -170,10 +222,15 @@ const EyeDetail = (() => {
 
   // A session owns a single backend. Do not queue frames while processing,
   // re-use a previous gaze sample or let a late frame cross an exit/resize.
-  async function openPipeline(signal) {
+  async function openPipeline(signal,{subpixel=false}={}) {
     signal?.throwIfAborted()
     let worker,
       model,
+      gaze,
+      failures=0,
+      warmup=0,
+      recent=[],
+      reduced=false,
       detail,
       stopped = false,
       busy = false,
@@ -204,6 +261,11 @@ const EyeDetail = (() => {
       if (stopped) return local.close()
       model = local
       detail = create()
+      if (!reduced && window.openGazeRuntime && typeof createImageBitmap==='function') {
+        const net=await window.openGazeRuntime(signal).catch(()=>null)
+        if (stopped || signal?.aborted) { await net?.dispose(); return }
+        gaze=net
+      }
     }
 
     function close() {
@@ -213,6 +275,7 @@ const EyeDetail = (() => {
       cancel?.()
       worker?.close()
       detail?.close()
+      gaze?.dispose()
       model?.close()
     }
     // Capture once before crossing the worker boundary. Recycle a late bitmap
@@ -242,7 +305,7 @@ const EyeDetail = (() => {
         }
       })
     }
-    async function detect(video, time) {
+    async function detect(video, time, timing) {
       if (stopped || busy || !Number.isFinite(time) || time <= last) return null
       const width = video.videoWidth ?? video.width,
         height = video.videoHeight ?? video.height
@@ -257,7 +320,9 @@ const EyeDetail = (() => {
           try {
             image = await capture(video)
             if (stopped || image.width !== width || image.height !== height) return null
-            data = await worker.detect(image, time)
+            const captureMs = performance.now() - started
+            if (timing) timing.captureMs = captureMs
+            if (captureMs <= 280) data = await worker.detect(image, time, reduced, subpixel)
           } catch {
             // A backend failure never reruns inference on a different frame
             // with the same timestamp. Resume with a fresh main-thread frame.
@@ -267,12 +332,31 @@ const EyeDetail = (() => {
             image?.close()
           }
         } else {
-          const result = model.detectForVideo(video, time)
-          const fine = detail.measure(
-            video,
-            result.faceLandmarks.length === 1 ? result.faceLandmarks[0] : null,
-          )
-          data = { result, fine }
+          const image=gaze ? await capture(video).catch(()=>null) : null
+          try {
+            if (stopped) return null
+            const captureMs = performance.now() - started
+            if (timing) timing.captureMs = captureMs
+            if (captureMs <= 280) {
+              const result = model.detectForVideo(image || video, time)
+              const fine = detail.measure(image || video,
+                result.faceLandmarks.length === 1 ? result.faceLandmarks[0] : null)
+              if (gaze && image && result.faceLandmarks.length===1) {
+                try {
+                  const features=await gaze.extract(image,result,{live:true,subpixel})
+                  if(features) {
+                    fine.embedding=Float32Array.from(features)
+                    fine.neural=gaze.predict(features)
+                  }
+                  failures=0
+                } catch {
+                  if (++failures>=3) { gaze.dispose(); gaze=null }
+                }
+              }
+              fine.networkActive=!!gaze
+              data = { result, fine }
+            }
+          } finally { image?.close() }
         }
         if (
           stopped ||
@@ -282,7 +366,22 @@ const EyeDetail = (() => {
           return null
         // A worker can keep responding after the usable frame window, yet
         // before its hard timeout. Avoid an endless stream of discarded frames.
-        if (performance.now() - started > 280) {
+        const latency=performance.now()-started
+        // Discard cold-start costs. Five slow frames across model startup
+        // and WASM compilation say nothing about sustained camera cadence.
+        // Decide once, before a session can have enough data for a fit.
+        if(!reduced && ++warmup<=16 && warmup>4){
+          recent.push(latency)
+          if(recent.length>8)recent.shift()
+          if(recent.length===8 && recent.filter(t=>t>215).length>=7){
+            reduced=true
+            gaze?.dispose()
+            gaze=null
+          }
+        }
+        if (latency > 280) {
+          if (timing) timing.expired = true
+          if (warmup<=12 && stale>=2) reduced=true
           if (worker && ++stale >= 3) await useMain()
           return null
         }
@@ -295,6 +394,8 @@ const EyeDetail = (() => {
     return {
       detect,
       close,
+      subpixel,
+      get reduced() { return reduced },
       get backend() {
         return worker ? 'worker' : 'main'
       },

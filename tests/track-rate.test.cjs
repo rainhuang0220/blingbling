@@ -1,6 +1,7 @@
 // Exercise the tracker with timestamped synthetic projections, independent of
 // calibration, rendering and camera access.
 'use strict'
+const { cards } = require('./wink-fixture.cjs')
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('node:path')
@@ -19,15 +20,16 @@ const at = (x, y) => ({ ...open, x, y })
 const center = at(0, 0)
 const text = [at(-0.5, -0.8), at(0.5, -0.8), at(-0.5, 0.8), at(0.5, 0.8)]
 const shut = { ...center, le: 0.06, re: 0.06, lb: 0.9, rb: 0.9 }
-const profile = { full: true, away: () => false, project: (p) => [p.x, p.y], reference: () => open }
+const profile = { mode: 'grid', full: true, away: () => false, project: (p) => [p.x, p.y], reference: () => open }
 
-function session(hz, settings = {}, mode = 'grid', count = 4) {
+function session(hz, settings = {}, count = 4) {
   const tracker = new Tracker(profile)
+  const guide = cards(count, settings)
   const events = []
   const period = 1000 / hz
   let time = 0
   function frame(p, dt = period) {
-    const e = tracker.update(p, (time += dt), count, mode, 240, settings)
+    const e = tracker.update(p, (time += dt), 240, guide)
     if (e.menu) events.push('menu')
     if (e.choose) events.push(e.idx)
     if (e.wake) events.push('wake')
@@ -107,9 +109,9 @@ test('Returning to the question or reopening after a short blink immediately dis
 
 test('Reading never submits, a slow blink wakes quiet mode without counting a miss', () => {
   for (const hz of rates) {
-    for (const mode of ['grid', 'sides', 'scan']) {
+    for (const count of [2, 3, 4]) {
       const settings = { reading: true }
-      const s = session(hz, settings, mode, mode === 'sides' ? 2 : 4)
+      const s = session(hz, settings, count)
       assert.equal(s.hold(text[3], 1200).idx, -1)
       s.blink(120)
       s.hold(center, 600)
@@ -141,13 +143,25 @@ test('Missing frames cannot turn isolated closed samples into a deliberate blink
 test('Locking recovers after a frame-rate transition, without accepting a stale lock', () => {
   const s = session(30)
   s.hold(text[0], 1200)
-  assert.equal(s.frame(text[1], 200).idx, -1)
+  // A held border may still be visible for one frame during a transition.
+  // It must not carry permission to submit the stale answer.
+  assert.equal(s.frame(text[1], 200).confirmable, false)
+  assert.equal(s.tracker.armed, -1)
   let lock
   for (let i = 0; i < 10; i++) lock = s.frame(text[1], 200)
   assert.equal(lock.idx, 1)
   assert.equal(lock.confirmable, true)
   assert.equal(s.tracker.fps, 5)
   assert.deepEqual(s.events, [])
+
+  for (const lids of [{ le: 0.08, lb: 0.91 }, { re: 0.08, rb: 0.91 }]) {
+    const w = session(30, { wink: true, requireStableBlink: true })
+    assert.equal(w.hold(text[0], 1200).confirmable, true)
+    assert.equal(w.frame(text[1], 200).confirmable, false)
+    w.hold({ ...text[1], ...lids }, 200)
+    w.hold(text[1], 500)
+    assert.ok(!w.events.some(Number.isInteger))
+  }
 })
 
 test('Uneven capture keeps short and ambiguous long closures from submitting answers', () => {
@@ -191,7 +205,7 @@ test('Measured prompt bounds override the forgiving right edge and three-choice 
     [2, { promptBottom: 0.45 }, at(-1, 0.45), at(-1, 0.77), 0],
   ]) {
     for (const hz of [5, 25]) {
-      const s = session(hz, settings, 'grid', count)
+      const s = session(hz, settings, count)
       assert.equal(s.hold(prompt, 1400).idx, -1)
       const lock = s.hold(target, 1200)
       assert.equal(lock.idx, idx)
@@ -211,10 +225,11 @@ test('New layout bounds take effect immediately, without relaxing old constraint
   assert.equal(s.hold(text[1], 900).confirmable, true)
   settings.promptY = 0.81
   assert.equal(s.frame(text[1]).confirmable, false)
-  const binary = session(25, { promptBottom: -0.5 }, 'grid', 2)
-  assert.equal(binary.hold(at(0.8, 0), 900).idx, -1)
-  const sides = session(25, { promptBottom: 0.4 }, 'sides', 2)
-  assert.equal(sides.hold(at(0.8, 0), 900).idx, 1)
+  const binary = session(25, { promptBottom: -0.5 }, 2)
+  assert.equal(binary.hold(at(0.8, 0), 900).idx, 1)
+  const tall = session(25, { promptBottom: 0.4 }, 2)
+  assert.equal(tall.hold(at(0.8, 0), 900).idx, -1)
+  assert.equal(tall.hold(at(0.8, 0.8), 900).idx, 1)
 })
 
 test('an isolated 151 ms scheduling gap between two open frames preserves the same fixation only', () => {

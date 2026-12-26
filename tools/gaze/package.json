@@ -1,0 +1,16 @@
+{
+  "name": "blingbling-gaze-builder",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node build.cjs"
+  },
+  "dependencies": {
+    "@tensorflow/tfjs": "4.22.0",
+    "@tensorflow/tfjs-backend-wasm": "4.22.0",
+    "ml-matrix": "6.12.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}

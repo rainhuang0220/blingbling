@@ -1,4 +1,5 @@
 'use strict'
+const { cards } = require('./wink-fixture.cjs')
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs'),
@@ -8,7 +9,7 @@ const script = (name) => fs.readFileSync(path.resolve(__dirname, '../src/' + nam
 const Eye = vm.runInNewContext(script('gaze') + '\nEyeInput')
 const hasModule = fs.existsSync(path.resolve(__dirname, '../src/calibration.js'))
 const Cal = hasModule
-  ? vm.runInNewContext(script('calibration') + '\nEyeCalibration', { EyeInput: Eye })
+  ? vm.runInNewContext(script('fusion') + '\n' + script('calibration') + '\nEyeCalibration', { EyeInput: Eye })
   : null
 const points = [
   [0, 0],
@@ -58,8 +59,9 @@ function frames(steps, offset = 0, warp = (x, y) => [x, y]) {
 }
 function lock(profile, p, n = 4) {
   const tracker = new Eye.Tracker(profile)
+  const guide = cards(n)
   let event
-  for (let t = 40; t < 1000; t += 40) event = tracker.update(p, t, n, 'grid', 240)
+  for (let t = 40; t < 1000; t += 40) event = tracker.update(p, t, 240, guide)
   return event.idx
 }
 function locks(profile, d, scale = 1) {
@@ -225,8 +227,9 @@ test('a stable one-point recenter follows a changed seat without compounding the
   assert.equal(Cal.recenter(base, Array(16).fill(point(0, 0, 0, 1.8))), null)
 })
 
-test('poor elevation on both sides keeps a usable horizontal mode without spurious retakes', () => {
+test('poor elevation on both sides disables selection without spurious retakes', () => {
   const profile = Cal.fit(frames(Cal.steps.full, 0, (x) => [x, 0]))
-  assert.equal(profile.mode, 'sides')
+  assert.equal(profile.mode, 'unavailable')
+  assert.deepEqual(locks(profile, 0), [-1, -1, -1, -1])
   assert.deepEqual(Array.from(profile.issues), [])
 })

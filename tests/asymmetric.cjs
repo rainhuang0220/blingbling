@@ -1,6 +1,7 @@
 // Run with node tests/asymmetric.cjs.
-// Synthetic eye features, no camera or recorded faces. 25 Hz, 8-point calibration.
+// Synthetic eye features, no camera or recorded faces. 25 Hz, short and full calibration.
 'use strict'
+const { cards } = require('./wink-fixture.cjs')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
@@ -53,14 +54,18 @@ function sample(c, x, y, { blink = false, replay = false } = {}) {
   }
 }
 
-function evaluate(c) {
-  const groups = anchors.map(([x, y]) => Array.from({ length: 17 }, () => sample(c, x, y)))
+function evaluate(c, full) {
+  const marks = full
+    ? [...anchors.slice(0, -1), [-0.5, -0.8], [0.5, -0.8], [-0.5, 0.8], [0.5, 0.8], [0, 0]]
+    : anchors
+  const groups = marks.map(([x, y]) => Array.from({ length: 17 }, () => sample(c, x, y)))
   const profile = Eye.calibrate(groups)
   const project = (x, y) => profile.project(sample(c, x, y, { replay: true }))
   const projections = [project(1, -1), project(1, 1)].map(([x, y]) => x.toFixed(2) + ',' + y.toFixed(2))
   const result = { sample: c.name, mode: profile.mode, B: projections[0], D: projections[1] }
   if (profile.mode !== 'grid') return result
   function trial(x, y, gesture = 'slow') {
+    const guide = cards()
     const tracker = new Eye.Tracker(profile),
       actions = []
     let time = 0,
@@ -72,7 +77,7 @@ function evaluate(c) {
           input.re = 0.35
           input.rb = 0.01
         }
-        const e = tracker.update(input, (time += 40), 4, profile.mode, 240)
+        const e = tracker.update(input, (time += 40), 240, guide)
         if (e.ready && !blink) lock = e.idx
         if (e.choose) actions.push(e.idx)
       }
@@ -88,10 +93,16 @@ function evaluate(c) {
     read = 0,
     wink = 0
   const correct = [0, 0, 0, 0]
+  const outside = []
   for (const [i, [x, y]] of anchors.slice(1, 5).entries()) {
     for (const u of [1, 0.9, 0.8])
       for (const v of [1, 0.9, 0.8]) {
         const a = trial(x * u, y * v).actions
+        const [px, py] = project(x * u, y * v)
+        if (Math.abs(px) > 1.25 || Math.abs(py) > 5 / 3) {
+          assert.deepEqual(a, [], 'Cannot submit an off-screen estimate')
+          outside.push([x * u, y * v])
+        }
         if (a.length === 1 && a[0] === i) correct[i]++
         wrong += a.filter((j) => j !== i).length
         natural += trial(x * u, y * v, 'short').actions.length
@@ -105,6 +116,7 @@ function evaluate(c) {
   return {
     ...result,
     ABCD: correct.join('/'),
+    outside,
     L: correct[0] + correct[2],
     R: correct[1] + correct[3],
     wrong,
@@ -114,7 +126,19 @@ function evaluate(c) {
   }
 }
 const assert = require('node:assert/strict')
-const rows = cases.map(evaluate)
+// With no inner marks one weak vertical channel extrapolates just beyond
+// the display (-1.689, less than -5/3). This must be a miss. Full calibration
+// must still recover all 36 target positions on every synthetic profile.
+const short = cases.map((c) => evaluate(c, false))
+for (const r of short) {
+  assert.equal(r.mode, 'grid', r.sample)
+  const weak = r.sample === 'R vertical weak'
+  assert.deepEqual(r.outside, weak ? [[0.8, -1]] : [])
+  assert.equal(r.ABCD, weak ? '9/8/9/9' : '9/9/9/9', r.sample + ' short calibration')
+  for (const metric of ['wrong', 'natural', 'wink', 'read'])
+    assert.equal(r[metric], 0, r.sample + ' ' + metric)
+}
+const rows = cases.map((c) => evaluate(c, true))
 console.table(rows)
 for (const r of rows) {
   assert.equal(r.mode, 'grid', r.sample)

@@ -22,6 +22,11 @@
       "url": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
       "size": 3758596,
       "sha256": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"
+    },
+    "gaze": {
+      "url": "https://github.com/rainhuang0220/blingbling/releases/download/v0.0.2/blingbling-gaze-v0.0.2.json",
+      "size": 2764997,
+      "sha256": "c51c40b5a287846a56491eda154b21530c8dbf2dd4feb1fe43e87123ddc1b8b3"
     }
   };
   let embedded = /* OFFLINE_PAYLOAD */ null;
@@ -43,20 +48,36 @@
     if (embedded) {
       bytes = await unpack(embedded[key], signal);
     } else {
-      const response = await fetch(url, {
-        signal,
-        credentials: 'omit',
-        referrerPolicy: 'no-referrer',
-        cache: 'force-cache',
-      });
-      if (!response.ok) throw new Error(key + ' HTTP ' + response.status);
-      bytes = new Uint8Array(await response.arrayBuffer());
+      try {
+        const response = await fetch(url, {
+          signal,
+          credentials: 'omit',
+          referrerPolicy: 'no-referrer',
+          cache: 'force-cache',
+        });
+        if (!response.ok) throw new Error(key + ' HTTP ' + response.status);
+        bytes = new Uint8Array(await response.arrayBuffer());
+      } catch (err) {
+        // Some browsers block cross-origin downloads from release pages.
+        // In online mode the landmark tracker can still work on its own.
+        signal.throwIfAborted();
+        if (key === 'gaze') return [key, null];
+        throw err;
+      }
     }
     signal.throwIfAborted();
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     signal.throwIfAborted();
     const actual = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
     if (bytes.length !== size || actual !== sha256) throw new Error(key + ' 文件校验失败');
+    if (key === 'gaze') {
+      // The checksum covers both programs. Decode only after verification.
+      const { runtime, adapter } = JSON.parse(new TextDecoder().decode(bytes));
+      if (typeof runtime !== 'string' || typeof adapter !== 'string')
+        throw new Error('WebEyeTrack 文件格式错误');
+      const script = (body) => new Blob([body], { type: 'text/javascript' });
+      return [key, { runtime: script(runtime), adapter: script(adapter) }];
+    }
     // An immutable Blob can be shared with each new worker by reference.
     // Do not transfer the only copy of the verification cache to a worker.
     const type =
@@ -90,7 +111,7 @@
     }
     if (verified) return verified;
 
-    // Share startup work, but cancel all four downloads as soon as their last
+    // Share startup work, but cancel all downloads as soon as their last
     // consumer exits. An earlier session must never clear a replacement load.
     if (!loading) {
       const job = { controller: new AbortController(), users: 0 };
@@ -126,6 +147,34 @@
     }
   }
 
+  async function runModule(blob, signal) {
+    signal?.throwIfAborted();
+    const url = URL.createObjectURL(blob);
+    try {
+      await import(url);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    signal?.throwIfAborted();
+  }
+
+  // The CPU calibrator consumes cached features on the UI thread, even
+  // if a worker runs the encoder. Both paths use the same verified bytes.
+  async function gazeFiles(signal) {
+    const { gaze } = await verifiedFiles(signal);
+    if (gaze && !window.BlingGazeFit) await runModule(gaze.adapter, signal);
+    return gaze;
+  }
+
+  window.openGazeRuntime = async (signal) => {
+    const gaze = await gazeFiles(signal);
+    if (!gaze) return null;
+    if (!window.WebEyeEval) await runModule(gaze.runtime, signal);
+    await window.WebEyeEval.init({ backend: 'wasm' });
+    window.WebEyeEval.reset();
+    return window.WebEyeEval;
+  };
+
   // This factory also runs in a dedicated worker. Its only inputs are verified
   // bytes. Blob URLs are created and revoked in the same execution context.
   async function createDetector(files, signal) {
@@ -151,6 +200,7 @@
           runningMode: 'VIDEO',
           numFaces: 2,
           outputFaceBlendshapes: true,
+          outputFacialTransformationMatrixes: true,
         }
       );
       // A native detector initializing on the main thread cannot be interrupted.
@@ -186,18 +236,45 @@
   // Keep the detector and pixel refinement on exactly the same immutable
   // frame. A full camera frame is never returned to the UI thread or stored.
   function workerMain(createDetector, createDetail) {
-    let model, detail;
+    let model, detail, gaze, failures=0;
     self.onmessage = async ({ data }) => {
       const { image, time } = data;
       try {
         if (data.files) {
           model = await createDetector(data.files);
           detail = createDetail();
-          self.postMessage({ ready: true });
+          if (data.runtime) {
+            const url=URL.createObjectURL(data.runtime);
+            try {
+              importScripts(url);
+              await self.WebEyeEval.init({backend:'wasm'});
+              gaze = self.WebEyeEval;
+            } catch { gaze = null; }
+            finally { URL.revokeObjectURL(url); }
+          }
+          self.postMessage({ ready: true, neural:!!gaze });
           return;
         }
-        const { faceLandmarks, faceBlendshapes } = model.detectForVideo(image, time);
+        const result = model.detectForVideo(image, time);
+        const { faceLandmarks, faceBlendshapes } = result;
         const fine = detail.measure(image, faceLandmarks.length === 1 ? faceLandmarks[0] : null);
+        if (data.reduced && gaze) {
+          gaze.dispose();
+          gaze=null;
+        }
+        if (gaze && faceLandmarks.length === 1) {
+          try {
+            const features = await gaze.extract(image, result, {live:true,subpixel:!!data.subpixel});
+            if (features) {
+              fine.embedding = Float32Array.from(features);
+              fine.neural = gaze.predict(features);
+            }
+            failures = 0;
+          } catch {
+            if (++failures >= 3) gaze = null;
+          }
+        }
+        fine.networkActive=!!gaze;
         self.postMessage({ time, result: { faceLandmarks, faceBlendshapes }, fine });
       } catch {
         self.postMessage({ failed: true });
@@ -269,9 +346,12 @@
         request.resolve(data);
         request = null;
       };
-      await send({ files }, [], 5000);
+      const gaze = await gazeFiles(signal).catch(() => null);
       signal?.throwIfAborted();
-      return { detect: (image, time) => send({ image, time }, [image], 1000), close };
+      const { library, loader, wasm, model } = files;
+      await send({ files: { library, loader, wasm, model }, runtime: gaze?.runtime }, [], 9000);
+      signal?.throwIfAborted();
+      return { detect: (image, time, reduced=false, subpixel=false) => send({ image, time, reduced, subpixel }, [image], 1000), close };
     } catch {
       close();
       signal?.throwIfAborted();

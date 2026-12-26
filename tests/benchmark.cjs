@@ -1,6 +1,7 @@
 // Run with node tests/benchmark.cjs [--json]. Synthetic landmarks only. This measures
 // calibration + Tracker decisions, not camera or human gaze accuracy.
 'use strict'
+const { cards } = require('./wink-fixture.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -8,7 +9,7 @@ const vm = require('node:vm')
 const { performance } = require('node:perf_hooks')
 const src = (name) => fs.readFileSync(path.join(__dirname, '..', 'src', name + '.js'), 'utf8')
 const { EyeInput, EyeCalibration } = vm.runInNewContext(
-  src('gaze') + '\n' + src('calibration') + '\n;({EyeInput, EyeCalibration})',
+  src('gaze') + '\n' + src('fusion') + '\n' + src('calibration') + '\n;({EyeInput, EyeCalibration})',
 )
 const started = performance.now()
 const seed = 0x1b11b11
@@ -99,19 +100,13 @@ function calibrate(c, hz) {
 }
 function session(c, hz, profile, reading = false) {
   const tr = new EyeInput.Tracker(profile)
-  const settings = {
-    reading,
-    quietUntil: 1050,
-    minY: 0.54,
-    promptY: 0.435,
-    dwell: profile.noisy ? 580 : 460,
-  }
+  const settings = cards(4, { reading, quietUntil: 1050, dwell: EyeInput.dwell(profile) })
   const period = 1000 / hz
   let t = random() * period
   return (end, x, y, shut, accept) => {
     while (t < end) {
       const p = point(c, x, y, t, shut)
-      const event = tr.update(p, t, 4, profile.mode, 240, settings)
+      const event = tr.update(p, t, 240, settings)
       frames++
       accept(event, t)
       t += period * (1 + 0.12 * signed())

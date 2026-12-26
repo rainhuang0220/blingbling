@@ -101,8 +101,9 @@ function syntheticInput(poses) {
     const [u, v, blink] = dot ? poses[id] : mock.gaze
     const x = 0.5 - (u > 0 ? 0.065 : 0.12) * u
     const y = 0.05 + 0.045 * v
-    const open = blink ? 0.055 : 0.35,
-      score = blink ? 0.9 : 0.01
+    // Camera landmark order is mirrored relative to the participant.
+    const left = blink === true || blink === 'left'
+    const right = blink === true || blink === 'right'
     return {
       x,
       y,
@@ -110,10 +111,10 @@ function syntheticInput(poses) {
       rx: x,
       ly: y,
       ry: y,
-      le: open,
-      re: open,
-      lb: score,
-      rb: score,
+      le: right ? 0.055 : 0.35,
+      re: left ? 0.055 : 0.35,
+      lb: right ? 0.9 : 0.01,
+      rb: left ? 0.9 : 0.01,
       faceX: 0.5,
       faceY: 0.45,
       yaw: 0,
@@ -123,6 +124,103 @@ function syntheticInput(poses) {
       eyePixels: 48,
       timestamp: performance.now(),
     }
+  }
+}
+
+async function testWinks(browser, style) {
+  const page = await browser.newPage({
+    offline: true,
+    permissions: [],
+    viewport: { width: 1280, height: 800 },
+  })
+  const errors = []
+  page.on('pageerror', (err) => errors.push(err.message))
+  page.on('request', (r) => {
+    if (/^https?:/.test(r.url())) errors.push(r.url())
+  })
+  page.setDefaultTimeout(3500)
+  const wait = (ms) => page.clock.runFor(ms)
+  const phase = () => page.locator('#eye').getAttribute('data-phase')
+  const grades = () => page.evaluate(() => state.bank.answers)
+  const armed = page.locator('.eyeTarget[data-confirmable="true"]')
+  async function look(index, translation) {
+    // Aim at actual word fragments instead of a button center or a letter.
+    await page.evaluate(({ index, translation }) => {
+      const option = document.querySelector('.eyeTarget[data-option="' + index + '"] .eyeOpt>span')
+      const range = document.createRange()
+      range.selectNodeContents((translation ? option.querySelector('small') : option).firstChild)
+      const rect = range.getClientRects()[0]
+      const body = document.getElementById('eyeBody').getBoundingClientRect()
+      const x = rect.left + rect.width * 0.72
+      const y = rect.top + rect.height / 2
+      eyeTest.gaze = [((x - body.left) / body.width - 0.5) / 0.4, ((y - body.top) / body.height - 0.5) / 0.3]
+    }, { index, translation })
+    await wait(1150)
+  }
+  const blink = async (side, ms) => {
+    const before = await grades()
+    await page.evaluate((lid) => (eyeTest.gaze[2] = lid), side)
+    await wait(ms)
+    assert.deepEqual(await grades(), before, 'Answer submitted before reopening')
+    await page.evaluate(() => (eyeTest.gaze[2] = false))
+    await wait(160)
+  }
+  const prepare = async (idx, action) => {
+    if (style === 'quiet') {
+      assert.equal(await armed.count(), 0)
+      const before = await grades()
+      await blink(action, 170)
+      assert.deepEqual(await grades(), before, 'Waking quiet mode changed the grade')
+      await wait(1150)
+    }
+    assert.equal(await armed.getAttribute('data-option'), String(idx))
+  }
+  try {
+    const origin = Date.UTC(2025, 0, 1)
+    await page.clock.install({ time: new Date(origin) })
+    await page.clock.pauseAt(new Date(origin + 1000))
+    await page.goto(pathToFileURL(path.resolve(__dirname, '../index.html')).href)
+    await page.evaluate(syntheticInput, poses)
+    await page.click('[data-ui="open"][data-id="sample-0"]')
+    await page.click('[data-act="translate"]')
+    await page.click('#eyeStart')
+    assert.equal(await page.inputValue('#blinkTime'), 'wink')
+    await page.selectOption('#eyeReading', style)
+    await page.click('[data-eye="start"]')
+    await wait(16000)
+    assert.equal(await phase(), 'question')
+    await look(1, true)
+    await prepare(1, 'right')
+    for (const duration of [120, 460]) {
+      await blink(true, duration)
+      assert.deepEqual(await grades(), {})
+      await wait(820)
+      assert.equal(await armed.getAttribute('data-option'), '1')
+    }
+    await blink('left', 170)
+    assert.equal(await phase(), 'feedback')
+    assert.deepEqual(await grades(), { q1: { v: 1, ok: true } })
+    await wait(1920)
+    assert.equal(await phase(), 'question')
+    assert.equal(await page.evaluate(() => q.id), 'q2')
+    await look(0, false)
+    await prepare(0, 'left')
+    await blink('right', 170)
+    await wait(1920)
+    assert.equal(await phase(), 'feedback')
+    assert.deepEqual(await grades(), { q1: { v: 1, ok: true }, q2: { v: true, ok: false } })
+    assert.ok(await page.evaluate(() => state.marks.q2))
+    assert.deepEqual(await page.evaluate(() => state.review.answers), {})
+    assert.equal(await page.evaluate(() => EyeArchive.load()), null)
+    await page.click('[data-eye="exit"]')
+    assert.deepEqual(await page.evaluate(() => [eyeTest.started, eyeTest.stopped, eyeTest.closed]), [1, 1, 1])
+    assert.deepEqual(errors, [])
+    console.log('PASS', style, 'natural blink ignored, both winks on real text, grading and review isolation')
+  } catch (error) {
+    console.error(style, errors, await page.locator('#eye').innerText())
+    throw error
+  } finally {
+    await page.close()
   }
 }
 
@@ -203,6 +301,7 @@ async function run() {
     const original = await stateText()
     await click('#eyeStart')
     assert.equal(await page.evaluate(() => eyeTest.started), 0)
+    await page.selectOption('#blinkTime', '240')
     await action('start')
     await calibrate(full)
     await phase('question')
@@ -311,7 +410,18 @@ async function run() {
     assert.equal(report.groups.B.unconfirmed, 1)
     assert.equal(report.groups.letter.hits, 4)
     assert.equal(report.groups.text.hits, 2)
-    assert.ok(report.medianLockMs >= 440, 'preview counted toward lock time: ' + report.medianLockMs)
+    // Require a complete dwell after the pre-read countdown on every
+    // target. The grid now uses a 300 ms dwell for a low-noise profile.
+    const dwell = await page.evaluate(() => EyeInput.dwell({}))
+    assert.equal(dwell, 300)
+    const eligible = report.measurements.rows.filter((r) => r.access.firstReady !== null)
+    assert.equal(eligible.length, 7)
+    for (const { access } of eligible) {
+      assert.ok(access.firstReady >= dwell, 'preview counted toward lock: ' + access.firstReady)
+    }
+    assert.equal(report.measurements.confirm, 'blink')
+    assert.ok(report.medianLockMs >= dwell)
+    assert.deepEqual(await page.evaluate(() => EyeArchive.load()), report)
     assert.doesNotMatch(
       JSON.stringify(report),
       /coffee|sample-0|eyePixels|landmarks|faceX|pose|timestamp|q1/i,
@@ -351,6 +461,7 @@ async function run() {
       eyeTest.stale = true
     })
     await click('#eyeStart')
+    await page.selectOption('#blinkTime', '240')
     await action('start')
     await advance(4600)
     const expired = await page.evaluate(() => window.eyeTest)
@@ -367,6 +478,7 @@ async function run() {
     console.log('PASS continuous discarded frames release the stream and detector')
 
     await page.evaluate(() => Object.assign(eyeTest, { stale: false, period: 333, points: [] }))
+    await page.selectOption('#blinkTime', '240')
     await action('start')
     await advance(5600)
     await phase('intro')
@@ -374,6 +486,7 @@ async function run() {
     assert.match(await read(), /超时/)
 
     await page.evaluate(() => Object.assign(eyeTest, { period: 200, points: [] }))
+    await page.selectOption('#blinkTime', '240')
     await action('start')
     await calibrate(full)
     await phase('question')
@@ -398,6 +511,25 @@ async function run() {
     assert.deepEqual(errors, [])
     assert.deepEqual(network, [])
     console.log('PASS below-rate timeout, full calibration, prompt release and right answer at 5 fps')
+
+    // Reload the completed report beside actual saved progress. Deleting it
+    // from the intro must leave the graded sample deck byte-for-byte intact.
+    const saved = await page.evaluate(() => localStorage.getItem(storageKey))
+    await page.reload()
+    await page.evaluate(syntheticInput, poses)
+    await click('[data-ui="open"][data-id="sample-0"]')
+    await click('#eyeStart')
+    assert.deepEqual(await page.evaluate(() => EyeArchive.load()), report)
+    await click('.storedTrial summary')
+    await action('forgetTrial')
+    assert.equal(await page.evaluate(() => EyeArchive.load()), null)
+    assert.equal(await page.evaluate(() => localStorage.getItem(storageKey)), saved)
+    assert.equal(await page.evaluate(() => eyeTest.started), 0)
+    await action('exit')
+    assert.deepEqual(errors, [])
+    assert.deepEqual(network, [])
+    console.log('PASS archived trial remains separate from grades on reload and deletion')
+    for (const style of ['auto', 'quiet']) await testWinks(browser, style)
   } catch (error) {
     console.error({
       errors,

@@ -98,10 +98,10 @@ test('A very late or stale frame cannot auto-fail several prompts or submit to a
 })
 
 test('A locked but unconfirmed target and an incorrect choice have distinct outcomes', () => {
-  const trials = new EyeTrials('sides', 0)
+  const trials = new EyeTrials('grid', 0)
   while (trials.current) {
     const { goal, readyAt, deadline, index } = trials.current
-    assert.equal(deadline - readyAt, 10000)
+    assert.equal(deadline - readyAt, 7000)
     trials.observe(readyAt + 1600, { lock: goal })
     trials.observe(readyAt + 1800)
     if (index === 0) {
@@ -119,14 +119,9 @@ test('A locked but unconfirmed target and an incorrect choice have distinct outc
   assert.equal(s.recommendation, 'blink')
 })
 
-test('Scan mode allows two full cycles and does not infer spatial accuracy from timing', () => {
-  const trials = new EyeTrials('scan', 0)
-  while (trials.current) {
-    const { readyAt, deadline } = trials.current
-    assert.ok(deadline - readyAt >= 16000)
-    trials.tick(deadline)
-  }
-  assert.equal(trials.summary().recommendation, 'scan')
+test('An uncalibrated fallback cannot fabricate a timed spatial trial', () => {
+  for (const mode of ['unavailable', 'scan', 'sides'])
+    assert.throws(() => new EyeTrials(mode, 0), RangeError)
 })
 
 test('Only completed, balanced runs trigger directional or text recalibration advice', () => {
@@ -160,18 +155,30 @@ test('Exports are detached anonymous aggregates, never frames, timestamps or raw
   assert.throws(() => new EyeTrials('grid', NaN), TypeError)
 })
 
-test('automatic scanning cannot be counted as reading locks or spatial measurements', () => {
-  const scan = new EyeTrials('scan', 0)
-  scan.observe(900, { lock: 0 })
-  scan.tick(scan.current.deadline)
-  assert.equal(scan.summary().readingLocks, 0)
-  assert.deepEqual(Object.keys(scan.summary().groups), ['A', 'B', 'C', 'D'])
-  const sides = new EyeTrials('sides', 0)
-  while (sides.current) {
-    const { goal, readyAt, deadline } = sides.current
-    if (goal % 2 === 1) sides.tick(deadline)
-    else sides.choose(goal, readyAt + 900)
+test('Bilingual targets cover the two rows in both languages with full answer time', () => {
+  const trials = new EyeTrials('grid', 0, true, true)
+  const seen = []
+  while (trials.current) {
+    const { readyAt, deadline, goal, target } = trials.current
+    seen.push('ABCD'[goal] + '-' + target)
+    assert.equal(trials.extendPreview(551), false)
+    assert.equal(trials.extendPreview(510), true)
+    assert.equal(trials.extendPreview(510), false)
+    assert.equal(trials.current.readyAt, readyAt + 510)
+    assert.equal(trials.current.deadline, deadline + 510)
+    assert.equal(trials.current.deadline - trials.current.readyAt, 7000)
+    assert.equal(trials.choose(goal, readyAt + 100), null)
+    assert.equal(trials.choose(goal, readyAt + 1500).outcome, 'hit')
   }
-  assert.equal(sides.summary().groups.right, undefined)
-  assert.notEqual(sides.summary().recommendation, 'right')
+  const result = trials.summary()
+  assert.deepEqual(seen, [
+    'A-text', 'D-translation', 'B-translation', 'C-text',
+    'D-text', 'A-translation', 'C-translation', 'B-text',
+  ])
+  assert.equal(result.groups.text.hits, 4)
+  assert.equal(result.groups.translation.hits, 4)
+  assert.equal(result.groups.letter.total, 0)
+  assert.equal(result.hits, 8)
+  assert.equal(result.extraBlinks, 8)
+  assert.equal(result.recommendation, 'none')
 })

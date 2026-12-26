@@ -33,26 +33,26 @@ async function testCancellation(page) {
       const old = pending(first),
         active = pending(next)
       first.abort()
-      if ((await old) !== 'AbortError' || signals.length !== 4 || signals.some((s) => s.aborted))
+      if ((await old) !== 'AbortError' || signals.length !== 5 || signals.some((s) => s.aborted))
         throw Error('Cancelled a replacement startup')
       next.abort()
       if ((await active) !== 'AbortError' || signals.some((s) => !s.aborted))
         throw Error('Request survived last user')
       const retry = new AbortController(),
         wait = pending(retry)
-      if (signals.length !== 8 || signals.slice(4).some((s) => s.aborted))
+      if (signals.length !== 10 || signals.slice(5).some((s) => s.aborted))
         throw Error('Reused cancelled downloads')
       retry.abort()
       if ((await wait) !== 'AbortError' || signals.some((s) => !s.aborted))
         throw Error('Failed cancellation after retry')
-      if ((await pending(retry)) !== 'AbortError' || signals.length !== 8)
+      if ((await pending(retry)) !== 'AbortError' || signals.length !== 10)
         throw Error('Pre-cancelled startup issued a request')
       return signals.filter((s) => s.aborted).length
     } finally {
       window.fetch = real
     }
   })
-  assert.equal(report, 8)
+  assert.equal(report, 10)
   console.log('PASS overlapping, cancelled and restarted downloads')
 }
 
@@ -72,7 +72,7 @@ async function testQuickExit(page) {
   for (const attempt of [1, 2]) {
     await page.click('#eyeStart')
     await page.click('[data-eye=start]')
-    await page.waitForFunction((n) => inFlight.length === 4 * n, attempt, { timeout: 4000 })
+    await page.waitForFunction((n) => inFlight.length === 5 * n, attempt, { timeout: 4000 })
     await page.keyboard.press('Escape')
     await page.waitForFunction(
       () => inFlight.every((signal) => signal.aborted) && !testStream.active,
@@ -103,6 +103,7 @@ async function testPinnedLoader(browser, file) {
     unexpected = [],
     errors = []
   const workers = []
+  assert.equal(fixtures.size, 5)
   let tamper = false
   page.on('worker', (worker) => workers.push(new Promise((resolve) => worker.once('close', resolve))))
   page.on('pageerror', (e) => errors.push(e.message))
@@ -132,13 +133,18 @@ async function testPinnedLoader(browser, file) {
       try {
         drawSyntheticFace(canvas)
         const item = await d.detect(canvas, performance.now())
-        return [d.backend, item?.fine?.quality > 0.16, item?.result?.faceLandmarks?.[0]?.length]
+        return [
+          d.backend,
+          item?.fine?.quality > 0.16,
+          item?.result?.faceLandmarks?.[0]?.length,
+          item?.fine?.networkActive === true,
+        ]
       } finally {
         d.close()
       }
     }
-    assert.deepEqual(await page.evaluate(detect), ['worker', true, 478])
-    assert.deepEqual(await page.evaluate(detect), ['worker', true, 478])
+    assert.deepEqual(await page.evaluate(detect), ['worker', true, 478, true])
+    assert.deepEqual(await page.evaluate(detect), ['worker', true, 478, true])
     assert.deepEqual(requests.sort(), [...fixtures.keys()].sort())
     assert.equal(workers.length, 2)
     let limit
@@ -159,7 +165,7 @@ async function testPinnedLoader(browser, file) {
     assert.deepEqual(unexpected, [])
     assert.deepEqual(errors, [])
     console.log(
-      'PASS offline CDN fixtures, cached four assets, workers closed, no unexpected requests, rejected tampered WASM',
+      'PASS offline CDN fixtures, cached five assets, workers closed, no unexpected requests, rejected tampered WASM',
     )
   } finally {
     await page.close()
@@ -207,6 +213,9 @@ async function run() {
           events.push('closed')
         },
       })
+      // Keep the mocked main backend fully synthetic. The bundled network
+      // is tested separately with the verified offline build below.
+      window.openGazeRuntime = undefined
       const native = window.Worker
       window.Worker = undefined
       const oldModel = window.openEyeModel

@@ -1,5 +1,6 @@
 // Run with node --test tests/tracker.cjs. No browser or camera.
 'use strict'
+const { cards } = require('./wink-fixture.cjs')
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('node:path')
@@ -23,11 +24,12 @@ const frameMs = 40
 // Tests use only the public read, calibrate, update and clear methods.
 function session(profile = grid, count = 4, minBlink = 240) {
   const tracker = new Eye.Tracker(profile)
+  const guide = cards(count)
   let time = 0
   const events = []
   function frame(point, dt = frameMs) {
     time += dt
-    const e = tracker.update(point, time, count, profile.mode, minBlink)
+    const e = tracker.update(point, time, minBlink, guide)
     if (e.choose) events.push(e.idx)
     if (e.menu) events.push('menu')
     return e
@@ -175,44 +177,32 @@ test('A long gap in the stream invalidates an already held blink', () => {
   assert.deepEqual(s.events, [])
 })
 
-test('Insufficient vertical separation falls back to left/right and ignores vertical gaze', () => {
-  assert.equal(sides.mode, 'sides')
-  targets.forEach((target, i) => {
-    const s = session(sides, 2)
-    s.hold(target, 520)
-    s.hold(closed, 440)
-    s.frame(center)
-    assert.deepEqual(s.events, [i % 2])
-  })
-})
-
-test('Natural blinks every four seconds leave all four scan targets reachable', () => {
-  assert.equal(scan.mode, 'scan')
-  const s = session(scan)
-  const reached = new Set()
-  for (let t = 40; t <= 40000; t += 40) {
-    const e = s.frame(t % 4000 < 120 ? closed : center)
-    if (e.ready) reached.add(e.idx)
+test('Weak or flat gaze cannot arm a guessed direction or trigger timer-based selections', () => {
+  for (const profile of [sides, scan]) {
+    assert.equal(profile.mode, 'unavailable')
+    for (const count of [2, 3, 4]) {
+      const s = session(profile, count)
+      for (const p of targets) {
+        assert.equal(s.hold(p, 520).idx, -1)
+        s.hold(closed, 440)
+        s.frame(center)
+      }
+      for (let t = 40; t <= 40000; t += 40) {
+        const e = s.frame(t % 4000 < 120 ? closed : center)
+        assert.equal(e.idx, -1)
+        assert.equal(e.confirmable, false)
+      }
+      assert.deepEqual(s.events, [])
+    }
   }
-  assert.deepEqual([...reached], [0, 1, 2, 3])
-  assert.deepEqual(s.events, [])
-  s.clear(380)
-  assert.equal(s.hold(center, 480).idx, 0)
-})
-
-test('Scan selection is locked to the highlighted target before the next scan interval', () => {
-  const s = session(scan)
-  assert.equal(s.hold(center, 6920).idx, 3)
-  s.hold(closed, 400)
-  s.frame(center)
-  assert.deepEqual(s.events, [3])
 })
 
 test('Quiet reading never arms or selects, a deliberate blink only enables interaction', () => {
-  for (const profile of [grid, sides, scan]) {
-    const tracker = new Eye.Tracker(profile)
+  for (const count of [2, 3, 4]) {
+    const tracker = new Eye.Tracker(grid)
+    const guide = cards(count, { reading: true })
     const update = (point, t) =>
-      tracker.update(point, t, profile === sides ? 2 : 4, profile.mode, 240, { reading: true })
+      tracker.update(point, t, 240, guide)
     for (let t = 40; t <= 8000; t += 40) {
       const e = update(t % 2000 < 120 ? closed : targets[3], t)
       assert.ok(!e.choose && !e.ready && !e.wake && e.idx === -1)
@@ -297,10 +287,8 @@ test('Three cards have two upper targets and one shared lower target, never inde
     s.frame(center)
     assert.deepEqual(s.events, expected < 0 ? [] : [expected])
   }
-  const s = session(scan, 3),
-    seen = new Set()
-  for (let n = 0; n < 250; n++) seen.add(s.frame(center).idx)
-  assert.deepEqual([...seen], [0, 1, 2])
+  const s = session(scan, 3)
+  for (let n = 0; n < 250; n++) assert.equal(s.frame(center).idx, -1)
 })
 
 test('A noisy point can be retried without treating one outlier as persistent drift', () => {
@@ -326,6 +314,6 @@ test('Right-only recalibration preserves the left map and rejects center drift',
   assert.equal(Eye.tuneRight(full, scan), null)
 })
 
-test('Inverted vertical calibration degrades to left/right instead of silently selecting the wrong row', () => {
-  assert.equal(calibrate(anchors.map((p) => ({ ...p, y: 2 * center.y - p.y }))).mode, 'sides')
+test('Inverted vertical calibration cannot select the wrong row', () => {
+  assert.equal(calibrate(anchors.map((p) => ({ ...p, y: 2 * center.y - p.y }))).mode, 'unavailable')
 })

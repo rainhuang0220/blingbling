@@ -1,6 +1,7 @@
 // Reproducible synthetic reading traces, no camera or saved profile.
 // Run: node tests/reading.cjs
 'use strict'
+const { cards } = require('./wink-fixture.cjs')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
@@ -31,6 +32,7 @@ function run(name, scenario, { offset = [0, 0], count = 4 } = {}) {
   }
   const groups = [[0, 0], ...corners].map(([x, y]) => Array.from({ length: 17 }, () => point(x, y, 0.03)))
   const profile = Eye.calibrate(groups)
+  const guide = cards(count)
   let tracker = new Eye.Tracker(profile)
   let t = 0,
     aim = -1,
@@ -44,7 +46,7 @@ function run(name, scenario, { offset = [0, 0], count = 4 } = {}) {
   let target = -1
   function frame(x, y, sigma = 0, blink = false) {
     t += frameMs
-    const e = tracker.update(point(x, y, sigma, blink), t, count, profile.mode, 240)
+    const e = tracker.update(point(x, y, sigma, blink), t, 240, guide)
     if (e.choose) {
       if (target >= 0 && e.idx === target) {
         hits++

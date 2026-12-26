@@ -86,6 +86,7 @@ async function run() {
     assert.deepEqual(await page.evaluate(() => [q.id, q.a]), ['q1', 1])
     await page.click('#eyeStart')
     assert.equal(await page.evaluate(() => captureCount), 0)
+    await page.selectOption('#blinkTime', '240')
     await page.click('[data-eye=start]')
     await calibrate([0, 5, 1, 7, 9, 3, 12, 6, 2, 8, 10, 4, 11])
     await phase('question')

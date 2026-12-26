@@ -21,10 +21,12 @@ The Node suite checks the parser, command-line builder and gaze logic. The [fixe
 ```sh
 python3 tools/offline.py -o ../blingbling-offline.html
 npm run test:vision
+node tests/vision/full-calibration.cjs ../blingbling-offline.html
+node tools/gaze/test.cjs ../blingbling-offline.html
 BLING_CAMERA_FPS=5 node tests/vision/practice.cjs ../blingbling-offline.html
 ```
 
-Use the sample build for this check. It supplies a known first question. The tests exercise both inference backends, intercept model requests with local fixtures, then run the bundled detector with a synthetic video stream offline. No real camera is used. The initial build may fetch the four [verified assets](docs/third-party.md). Add `--offline` to reuse a populated cache without network access.
+Use the sample build for this check. It supplies a known first question. The tests exercise both inference backends, intercept model requests with local fixtures, then run the bundled detector with a synthetic video stream offline. No real camera is used. The initial build may fetch the five [verified assets](docs/third-party.md). Add `--offline` to reuse a populated cache without network access.
 
 ### Changing the examples
 

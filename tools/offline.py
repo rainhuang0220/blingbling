@@ -46,7 +46,7 @@ def offline_loader(source, cache, offline):
     if source.count(MARKER) != 1:
         raise ValueError("Expected one offline payload marker in src/vision.js")
     manifest = json.JSONDecoder().raw_decode(source.split("const assets = ", 1)[1])[0]
-    if set(manifest) != {"library", "loader", "wasm", "model"}:
+    if set(manifest) != {"library", "loader", "wasm", "model", "gaze"}:
         raise ValueError("Unexpected vision asset manifest")
     payload = {}
     for key, spec in manifest.items():
@@ -55,6 +55,8 @@ def offline_loader(source, cache, offline):
     # Keep upstream notices with a private offline copy.
     notice = ("MediaPipe Tasks Vision 0.10.35 and Face Landmarker float16 v1\n"
               "Google LLC and MediaPipe Authors. Files stored as gzip/base64.\n"
+              "WebEyeTrack and BlazeGaze, TensorFlow.js WASM and CPU calibration.\n"
+              "The gaze attachment contains both programs and their license notices.\n"
               + "\n".join(item["url"] for item in manifest.values()) + "\n"
               + (ROOT / "docs/Apache-2.0.txt").read_text(encoding="utf-8"))
     prefix = "\n".join("// " + line for line in notice.splitlines())
